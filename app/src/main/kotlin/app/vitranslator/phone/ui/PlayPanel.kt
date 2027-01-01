@@ -115,12 +115,12 @@ class PlayPanel(h: Host) : Panel(h) {
             framePrefs.readingFrameH,
         )
         readingFrame.visibility = if (framePrefs.readingFrameEnabled) View.VISIBLE else View.GONE
-        readingFrame.changed = { x, y, w, h ->
-            framePrefs.readingFrameX = x
-            framePrefs.readingFrameY = y
+        readingFrame.changed = { frameX, frameY, w, h ->
+            framePrefs.readingFrameX = frameX
+            framePrefs.readingFrameY = frameY
             framePrefs.readingFrameW = w
             framePrefs.readingFrameH = h
-            syncReadingFrame(x, y, w, h)
+            syncReadingFrame(frameX, frameY, w, h)
         }
         syncReadingFrame(
             framePrefs.readingFrameX,
@@ -798,13 +798,13 @@ class PlayPanel(h: Host) : Panel(h) {
                 framePrefs.readingFrameH,
             )
             visibility = if (framePrefs.readingFrameEnabled) View.VISIBLE else View.GONE
-            changed = { x, y, w, h ->
-                framePrefs.readingFrameX = x
-                framePrefs.readingFrameY = y
+            changed = { frameX, frameY, w, h ->
+                framePrefs.readingFrameX = frameX
+                framePrefs.readingFrameY = frameY
                 framePrefs.readingFrameW = w
                 framePrefs.readingFrameH = h
-                readingFrame.setFractions(x, y, w, h)
-                syncReadingFrame(x, y, w, h)
+                readingFrame.setFractions(frameX, frameY, w, h)
+                syncReadingFrame(frameX, frameY, w, h)
             }
         }
         // (the stream's video full screen, under the picture: see the Play tab's)
