@@ -37,6 +37,7 @@ import app.vitranslator.phone.R
 import app.vitranslator.phone.Updater
 import app.vitranslator.phone.core.CoreListener
 import app.vitranslator.phone.read.Levels
+import app.vitranslator.phone.read.MlKitRecognizer
 import app.vitranslator.phone.read.YuvFrame
 import app.vitranslator.phone.run.Live
 import app.vitranslator.phone.run.TranslateService
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
     private var cameraBoundWithPreview: Boolean? = null
     private var cameraBinding = false
     private var cameraGeneration = 0
+    @Volatile private var lastCameraOverlayOcrAt = 0L
 
     private lateinit var body: FrameLayout
     private lateinit var savedLabel: TextView
@@ -138,6 +140,26 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
                             // Reader snapshots the full YUV frame before ImageProxy is closed. YuvFrame
                             // falls back to the full sensor frame if CameraX supplies an empty crop.
                             App.reader?.offer(YuvFrame(frame, Levels.none(), image.imageInfo.rotationDegrees))
+                            val current = panel as? PlayPanel
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            val recognizer = App.recognizer as? MlKitRecognizer
+                            if (current != null && current === play && recognizer != null &&
+                                Prefs(this).preview && current.wantsCameraOverlayOcr() &&
+                                now - lastCameraOverlayOcrAt >= CAMERA_OVERLAY_OCR_INTERVAL_MS
+                            ) {
+                                lastCameraOverlayOcrAt = now
+                                val result = recognizer.recognizeCameraFrame(frame, image.imageInfo.rotationDegrees)
+                                main.post {
+                                    if (panel === current && Live.state in listOf(
+                                            Live.State.STARTING,
+                                            Live.State.CONNECTING,
+                                            Live.State.READING,
+                                        )
+                                    ) {
+                                        current.cameraTextBlocks(result.blocks, result.width, result.height)
+                                    }
+                                }
+                            }
                         }
                     } catch (e: Exception) {
                         android.util.Log.w("MainActivity", "camera frame", e)
@@ -546,7 +568,7 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
                 App.reader?.previewDrawn()
             }
         } else null
-        App.reader?.overlayPreview = if (p != null && Prefs(this).preview) { bmp: Bitmap ->
+        App.reader?.overlayPreview = if (p != null && Prefs(this).preview && Prefs(this).console != "camera") { bmp: Bitmap ->
             main.post { p.overlayPicture(bmp) }
         } else null
     }
@@ -683,6 +705,7 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
     }
 
     companion object {
+        private const val CAMERA_OVERLAY_OCR_INTERVAL_MS = 450L
         /** More's screens, with their names */
         val MORE_TITLES = mapOf("pages" to "Game pages", "snapshot" to "Snapshot")
         val MORE_SCREENS = MORE_TITLES.keys

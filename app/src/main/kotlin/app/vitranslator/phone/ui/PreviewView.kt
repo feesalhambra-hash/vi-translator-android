@@ -90,8 +90,13 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             field = v
             invalidate()
         }
-    /** Source image ratio, used to place labels within a FIT_CENTER camera preview's letterboxing. */
+    /** Source image ratio, used to map labels through the preview's center crop or letterboxing. */
     var translationAspectRatio = 0f
+        set(v) {
+            field = v
+            invalidate()
+        }
+    var translationFillCenter = false
         set(v) {
             field = v
             invalidate()
@@ -236,12 +241,22 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val content = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val aspect = translationAspectRatio
         if (aspect > 0f && width > 0 && height > 0) {
-            if (width.toFloat() / height > aspect) {
-                content.right = height * aspect
-                content.left = (width - content.right) / 2f
+            if (translationFillCenter) {
+                if (width.toFloat() / height > aspect) {
+                    content.top = (height - width / aspect) / 2f
+                    content.bottom = content.top + width / aspect
+                } else {
+                    content.left = (width - height * aspect) / 2f
+                    content.right = content.left + height * aspect
+                }
             } else {
-                content.bottom = width / aspect
-                content.top = (height - content.bottom) / 2f
+                if (width.toFloat() / height > aspect) {
+                    content.right = height * aspect
+                    content.left = (width - content.right) / 2f
+                } else {
+                    content.bottom = width / aspect
+                    content.top = (height - content.bottom) / 2f
+                }
             }
         }
         c.save()

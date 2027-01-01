@@ -24,12 +24,14 @@ import app.vitranslator.phone.ps.chiaki.Chiaki
 import app.vitranslator.phone.read.RecognizedTextBlock
 import app.vitranslator.phone.read.Reader
 import app.vitranslator.phone.run.Live
+import app.vitranslator.phone.run.LiveCameraTranslator
 import app.vitranslator.phone.run.TranslateService
 import app.vitranslator.phone.xbox.XboxActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -44,7 +46,7 @@ class PlayPanel(h: Host) : Panel(h) {
     private val startNote: TextView
     private val preview = PreviewView(k, cfg)
     val cameraPreview = androidx.camera.view.PreviewView(h.act).apply {
-        scaleType = androidx.camera.view.PreviewView.ScaleType.FIT_CENTER
+        scaleType = androidx.camera.view.PreviewView.ScaleType.FILL_CENTER
         // A SurfaceView can cover sibling overlays despite their view order. TextureView keeps
         // the translation pills and the Neon frame composited above the live camera preview.
         implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
@@ -104,6 +106,17 @@ class PlayPanel(h: Host) : Panel(h) {
     private data class OverlayOcrFrame(val bitmap: Bitmap, val recycle: Boolean, val generation: Long)
     private val pendingOverlayOcr = AtomicReference<OverlayOcrFrame?>()
     private val overlayOcrRunning = AtomicBoolean(false)
+    private val cameraTranslations = LruCache<String, String>(128)
+    private val cameraTranslationsInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val cameraTranslationExecutor = Executors.newFixedThreadPool(3) { task ->
+        Thread(task, "camera-overlay-translate").apply { isDaemon = true }
+    }
+    @Volatile private var cameraOverlayActive = false
+    private var cameraOverlayBlocks = emptyList<RecognizedTextBlock>()
+    private var cameraOverlayLabels = emptyList<PreviewView.TranslationLabel>()
+    private var cameraOverlayAspectRatio = 0f
+    private var cameraOverlayWidth = 0
+    private var cameraOverlayHeight = 0
 
     /** lines older than this were cleared from the list (clear) */
     private var clearedAt = 0L
@@ -211,6 +224,7 @@ class PlayPanel(h: Host) : Panel(h) {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) }
         }
         preview.tapped = { id -> preview.selected = id }
+        preview.elevation = k.dp(16).toFloat()
         preview.overVideo = true
         preview.videoChanged = { stageMessage() }
         pinOver(video, preview)
@@ -415,7 +429,7 @@ class PlayPanel(h: Host) : Panel(h) {
         val overlaysOnPhone = cfg.bool("device_overlays", true)
         preview.drawText = false
         preview.drawTranslationLabels = overlaysOnPhone
-        preview.pillBorderColor = Prefs(h.act).pillBorderColor
+        if (!cameraOverlayActive) preview.pillBorderColor = Prefs(h.act).pillBorderColor
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
         val camera = Prefs(h.act).console == "camera"
         // (stopped: the picture goes — the stream's video surface kept its last frame on screen, frozen; hidden, its
@@ -525,10 +539,114 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     fun cameraMode(active: Boolean) {
+        cameraOverlayActive = active && Prefs(h.act).preview && cfg.bool("device_overlays", true)
         cameraPreview.visibility = if (active) View.VISIBLE else View.GONE
         preview.transparent = active
         preview.overVideo = !active
+        if (cameraOverlayActive) {
+            preview.pillBorderColor = Color.rgb(118, 255, 3)
+            preview.translationFillCenter = true
+            preview.bringToFront()
+            refreshTranslationLabels()
+        } else {
+            preview.pillBorderColor = Prefs(h.act).pillBorderColor
+            preview.translationFillCenter = false
+            preview.translationLabels = emptyList()
+            preview.drawTranslationLabels = false
+            full?.translationFillCenter = false
+            full?.pillBorderColor = Prefs(h.act).pillBorderColor
+            full?.translationLabels = emptyList()
+            full?.drawTranslationLabels = false
+            cameraOverlayLabels = emptyList()
+            cameraOverlayBlocks = emptyList()
+            cameraOverlayWidth = 0
+            cameraOverlayHeight = 0
+            cameraTranslations.evictAll()
+            cameraTranslationsInFlight.clear()
+        }
         stageMessage()
+    }
+
+    fun wantsCameraOverlayOcr(): Boolean = cameraOverlayActive
+
+    /** Full-frame camera OCR results and their upright-image dimensions, delivered on Main. */
+    fun cameraTextBlocks(blocks: List<RecognizedTextBlock>, imageWidth: Int, imageHeight: Int) {
+        if (!cameraOverlayActive || imageWidth <= 0 || imageHeight <= 0) return
+        cameraOverlayWidth = imageWidth
+        cameraOverlayHeight = imageHeight
+        cameraOverlayAspectRatio = imageWidth.toFloat() / imageHeight
+        cameraOverlayBlocks = blocks
+        blocks.forEach { block ->
+            val text = block.text.trim()
+            if (text.isEmpty()) return@forEach
+            val key = "${cfg.str("target_lang", "ar")}\u0000$text"
+            val translated = cameraTranslations.get(key)
+            if (translated.isNullOrBlank() && cameraTranslationsInFlight.add(key)) {
+                val target = cfg.str("target_lang", "ar")
+                val apiKey = cfg.str("deepl_key").trim()
+                try {
+                    cameraTranslationExecutor.execute {
+                        try {
+                            val result = LiveCameraTranslator.translate(text, target, apiKey)
+                            h.ui {
+                                cameraTranslationsInFlight.remove(key)
+                                cameraTranslations.put(key, result)
+                                if (cameraOverlayActive) {
+                                    rebuildCameraOverlayLabels()
+                                    applyCameraOverlayLabels()
+                                }
+                            }
+                        } catch (e: Exception) {
+                            cameraTranslationsInFlight.remove(key)
+                            android.util.Log.w("PlayPanel", "camera overlay translation failed", e)
+                        }
+                    }
+                } catch (e: java.util.concurrent.RejectedExecutionException) {
+                    cameraTranslationsInFlight.remove(key)
+                    android.util.Log.w("PlayPanel", "camera overlay translation executor is closed", e)
+                }
+            }
+        }
+        rebuildCameraOverlayLabels()
+        applyCameraOverlayLabels()
+    }
+
+    private fun rebuildCameraOverlayLabels() {
+        val imageWidth = cameraOverlayWidth
+        val imageHeight = cameraOverlayHeight
+        if (imageWidth <= 0 || imageHeight <= 0) {
+            cameraOverlayLabels = emptyList()
+            return
+        }
+        cameraOverlayLabels = cameraOverlayBlocks.mapNotNull { block ->
+            val text = block.text.trim()
+            val translated = cameraTranslations.get("${cfg.str("target_lang", "ar")}\u0000$text")
+                ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            PreviewView.TranslationLabel(
+                translated,
+                (block.left.toFloat() / imageWidth).coerceIn(0f, 1f),
+                (block.top.toFloat() / imageHeight).coerceIn(0f, 1f),
+                (block.right.toFloat() / imageWidth).coerceIn(0f, 1f),
+                (block.bottom.toFloat() / imageHeight).coerceIn(0f, 1f),
+            )
+        }
+    }
+
+    private fun applyCameraOverlayLabels() {
+        if (!cameraOverlayActive) return
+        preview.translationAspectRatio = cameraOverlayAspectRatio
+        preview.translationFillCenter = true
+        preview.pillBorderColor = Color.rgb(118, 255, 3)
+        preview.translationLabels = cameraOverlayLabels
+        preview.drawTranslationLabels = cfg.bool("device_overlays", true)
+        preview.visibility = View.VISIBLE
+        preview.invalidate()
+        full?.translationAspectRatio = cameraOverlayAspectRatio
+        full?.translationFillCenter = true
+        full?.pillBorderColor = Color.rgb(118, 255, 3)
+        full?.translationLabels = cameraOverlayLabels
+        full?.drawTranslationLabels = cfg.bool("device_overlays", true)
+        full?.invalidate()
     }
 
     /** The full screen's state pill (what is happening) and its read rate, while it is open. */
@@ -731,6 +849,7 @@ class PlayPanel(h: Host) : Panel(h) {
         overlayOcrGeneration++
         pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
         overlayOcr.shutdownNow()
+        cameraTranslationExecutor.shutdownNow()
     }
 
     private fun recognizeOverlay(bitmap: Bitmap, recycleBitmap: Boolean = false) {
@@ -805,6 +924,10 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     private fun refreshTranslationLabels(useCacheFallback: Boolean = true) {
+        if (cameraOverlayActive) {
+            applyCameraOverlayLabels()
+            return
+        }
         val enabled = cfg.bool("device_overlays", true)
         if (!enabled) {
             preview.translationLabels = emptyList()
@@ -998,6 +1121,8 @@ class PlayPanel(h: Host) : Panel(h) {
             translationLabels = preview.translationLabels
             drawTranslationLabels = preview.drawTranslationLabels
             translationAspectRatio = preview.translationAspectRatio
+            translationFillCenter = cameraOverlayActive
+            pillBorderColor = if (cameraOverlayActive) Color.rgb(118, 255, 3) else preview.pillBorderColor
             overVideo = true
             transparent = cameraFullscreen
         }
