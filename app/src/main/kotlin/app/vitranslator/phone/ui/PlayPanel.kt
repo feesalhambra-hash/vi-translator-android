@@ -9,6 +9,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.graphics.RectF
+import android.util.LruCache
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -16,6 +18,7 @@ import app.vitranslator.phone.App
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
 import app.vitranslator.phone.core.Line
+import app.vitranslator.phone.core.Word
 import app.vitranslator.phone.ps.Ps5
 import app.vitranslator.phone.ps.VideoOut
 import app.vitranslator.phone.ps.chiaki.Chiaki
@@ -25,6 +28,8 @@ import app.vitranslator.phone.run.TranslateService
 import app.vitranslator.phone.xbox.XboxActivity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 
 /**
  * Home: the picture with the read areas and their translations, what is happening (ready or
@@ -42,21 +47,6 @@ class PlayPanel(h: Host) : Panel(h) {
     private val stats: TextView
     /** the stream line (stream_stats): the Remote Play stream's fps, decode time, losses, bitrate, picture and decoder */
     private val streamLine: TextView
-
-    /**
-     * The translations over the picture as the TVs draw them: the core's own TV page, loaded from
-     * this phone, transparent (game pages included). Touches go through to the picture.
-     */
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private val tvPage = android.webkit.WebView(h.act).apply {
-        setBackgroundColor(Color.TRANSPARENT)
-        settings.javaScriptEnabled = true
-        overlaySizes(settings)
-        isClickable = false
-        isFocusable = false
-        visibility = View.GONE
-    }
-    private var overlayUrl: String? = null
 
     /** the stream's video as it plays ([app.vitranslator.phone.ps.VideoOut]), under the preview */
     private val video = android.view.SurfaceView(h.act)
@@ -85,7 +75,23 @@ class PlayPanel(h: Host) : Panel(h) {
     private val paused: TextView
     private var langs = App.core.languages()
     private data class CachedLineView(val root: View, val original: TextView, val translation: TextView)
+    private data class CachedOverlayLabel(
+        val text: String,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+    )
     private val lineViews = LinkedHashMap<Long, CachedLineView>()
+    private val overlayLabelCache = LruCache<String, CachedOverlayLabel>(128)
+    private val overlayOcr = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "preview-overlay-ocr").apply { isDaemon = true }
+    }
+    @Volatile private var overlayOcrAt = 0L
+    @Volatile private var overlayOcrGeneration = 0L
+    @Volatile private var overlayWords: List<Word> = emptyList()
+    @Volatile private var overlayImageWidth = 0
+    @Volatile private var overlayImageHeight = 0
 
     /** lines older than this were cleared from the list (clear) */
     private var clearedAt = 0L
@@ -96,9 +102,6 @@ class PlayPanel(h: Host) : Panel(h) {
     /** the full screen picture's window, and whether turning the phone sideways opened it (turning it back closes it) */
     private var fullDialog: Dialog? = null
     private var fullByTurning = false
-
-    /** the live translations full screen, while open */
-    private var liveFull: LiveFull? = null
 
     /** the full screen picture's controls (close, snapshot, the state), while open */
     private var fullControls: View? = null
@@ -187,9 +190,6 @@ class PlayPanel(h: Host) : Panel(h) {
             // (the stream's video, under the preview: drawn there by the stream itself, every frame)
             addView(video, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
             addView(preview, FrameLayout.LayoutParams(-1, -2))
-            // (sized to the picture, not to the stage: a page stretched to "match parent" in a stage
-            // that wraps its content keeps the size it had in landscape)
-            addView(tvPage, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
             addView(readingFrame, FrameLayout.LayoutParams(-1, -2))
             addView(stageMsg, FrameLayout.LayoutParams(-1, -1))
             addView(stats, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
@@ -202,7 +202,6 @@ class PlayPanel(h: Host) : Panel(h) {
         preview.videoChanged = { stageMessage() }
         pinOver(video, preview)
         showVideo(video) { fullDialog == null }
-        pinOver(tvPage, preview)
         add(stage)
 
         // ---- what is happening: the state, its title, then the source, the translator and the read areas
@@ -342,21 +341,9 @@ class PlayPanel(h: Host) : Panel(h) {
         refreshFrameToggle()
         syncReadingFrame(framePrefs.readingFrameX, framePrefs.readingFrameY, framePrefs.readingFrameW, framePrefs.readingFrameH)
         langs = App.core.languages()
-        if (overlayUrl == null) h.io {
-            val url = App.core.localViewerUrl()
-            if (url != null) h.ui {
-                overlayUrl = url
-                tvPage.webViewClient = retryingPage(url)
-                tvPage.loadUrl(url)
-                tvPage.visibility = if (cfg.bool("device_overlays", true)) View.VISIBLE else View.GONE
-                // (the TV page draws the translations: the preview's own drawing of them stops)
-                preview.drawText = false
-            }
-        }
-        // (without the core's TV page, the preview draws the translations itself: this phone's overlay switch too)
         val overlaysOnPhone = cfg.bool("device_overlays", true)
-        if (overlayUrl == null) preview.drawText = overlaysOnPhone
-        else tvPage.visibility = if (overlaysOnPhone) View.VISIBLE else View.GONE
+        preview.drawText = false
+        preview.drawTranslationLabels = overlaysOnPhone
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
         // (stopped: the picture goes — the stream's video surface kept its last frame on screen, frozen; hidden, its
         // surface goes with it, and a new one comes when it's shown again for the next stream)
@@ -365,6 +352,9 @@ class PlayPanel(h: Host) : Panel(h) {
             video.visibility = if (running) View.VISIBLE else View.INVISIBLE
             if (!running) {
                 preview.picture = null
+                preview.translationLabels = emptyList()
+                full?.translationLabels = emptyList()
+                overlayWords = emptyList()
                 stageMessage()
             }
         }
@@ -438,6 +428,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     fun picture(b: Bitmap) {
+        recognizeOverlay(b)
         // (full screen: only it, the Play tab's preview is hidden behind it)
         full?.let {
             it.picture = b
@@ -450,6 +441,10 @@ class PlayPanel(h: Host) : Panel(h) {
             // (the phone already sideways when the picture came: full screen now)
             if (h.act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) turned(true)
         }
+    }
+
+    fun overlayPicture(b: Bitmap) {
+        recognizeOverlay(b, recycleBitmap = true)
     }
 
     /** The full screen's state pill (what is happening) and its read rate, while it is open. */
@@ -573,7 +568,7 @@ class PlayPanel(h: Host) : Panel(h) {
         // what each area shows now, drawn on the preview (gone when the game's text goes)
         preview.shown = App.core.onScreen()
         full?.shown = preview.shown
-        liveFull?.update()
+        refreshTranslationLabels(useCacheFallback = false)
         log.removeAllViews()
         if (ls.isEmpty()) {
             lineViews.clear()
@@ -640,18 +635,141 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
-    /** The live translations full screen, upright or sideways, with the text size to choose (LiveFull). */
+    /** Show the game preview full screen with OCR-positioned translation labels. */
     private fun liveFullScreen() {
-        val rtl = langs.firstOrNull { it.code == cfg.str("target_lang", "ar") }?.rtl ?: true
-        val f = LiveFull(h.act, k, rtl) { App.core.lines(LiveFull.MAX_LINES).filter { it.id > clearedAt } }
-        f.onClose = { liveFull = null }
-        liveFull = f
-        f.show()
+        fullScreen(byTurning = false)
     }
 
     override fun close() {
         fullDialog?.dismiss()
-        tvPage.destroy()
+        App.reader?.overlayPreview = null
+        overlayOcr.shutdownNow()
+    }
+
+    private fun recognizeOverlay(bitmap: Bitmap, recycleBitmap: Boolean = false) {
+        if (!cfg.bool("device_overlays", true) || App.core.lines(40).none { it.translated.isNotBlank() }) {
+            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - overlayOcrAt < OVERLAY_OCR_INTERVAL_MS) {
+            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            return
+        }
+        overlayOcrAt = now
+        val generation = ++overlayOcrGeneration
+        try {
+            overlayOcr.execute {
+                try {
+                    val width = bitmap.width
+                    val height = bitmap.height
+                    val bytes = ByteArray(width * height * 4)
+                    bitmap.copyPixelsToBuffer(ByteBuffer.wrap(bytes))
+                    val words = App.recognizer.recognize(bytes, width, height)
+                    h.ui {
+                        if (generation != overlayOcrGeneration) return@ui
+                        overlayWords = words
+                        overlayImageWidth = width
+                        overlayImageHeight = height
+                        refreshTranslationLabels()
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("PlayPanel", "preview overlay OCR failed", e)
+                } finally {
+                    if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            android.util.Log.w("PlayPanel", "preview overlay OCR executor is closed", e)
+        }
+    }
+
+    private fun refreshTranslationLabels(useCacheFallback: Boolean = true) {
+        val enabled = cfg.bool("device_overlays", true)
+        if (!enabled) {
+            preview.translationLabels = emptyList()
+            full?.translationLabels = emptyList()
+            preview.drawTranslationLabels = false
+            full?.drawTranslationLabels = false
+            return
+        }
+        val imageWidth = overlayImageWidth
+        val imageHeight = overlayImageHeight
+        val labels = if (imageWidth <= 0 || imageHeight <= 0) emptyList() else {
+            val active = App.core.lines(40)
+                .groupBy { it.areaId }
+                .values
+                .mapNotNull { it.maxByOrNull(Line::id) }
+                .filter { it.original.isNotBlank() && it.translated.isNotBlank() }
+            val parts = overlayWords.sortedBy { it.line }.flatMap { word ->
+                tokens(word.text).map { it to word }
+            }
+            val activeKeys = HashSet<String>()
+            active.flatMap { line ->
+                val source = tokens(line.original)
+                if (source.isEmpty()) return@flatMap emptyList()
+                val key = "${cfg.str("target_lang", "ar")}:${source.joinToString(" ")}"
+                activeKeys.add(key)
+                val hits = ArrayList<PreviewView.TranslationLabel>()
+                for (bounds in matchedBounds(source, parts, imageWidth, imageHeight)) {
+                    val cached = CachedOverlayLabel(line.translated, bounds.left, bounds.top, bounds.right, bounds.bottom)
+                    overlayLabelCache.put(key, cached)
+                    hits.add(PreviewView.TranslationLabel(line.translated, bounds.left, bounds.top, bounds.right, bounds.bottom))
+                }
+                if (hits.isNotEmpty()) hits
+                else if (useCacheFallback) {
+                    overlayLabelCache.get(key)?.let { cached ->
+                        val refreshed = cached.copy(text = line.translated)
+                        overlayLabelCache.put(key, refreshed)
+                        listOf(PreviewView.TranslationLabel(refreshed.text, refreshed.left, refreshed.top, refreshed.right, refreshed.bottom))
+                    } ?: emptyList()
+                } else emptyList()
+            }.toMutableList().apply {
+                if (!useCacheFallback) {
+                    val languagePrefix = "${cfg.str("target_lang", "ar")}:"
+                    for ((key, cached) in overlayLabelCache.snapshot()) {
+                        if (!key.startsWith(languagePrefix) || key in activeKeys) continue
+                        val source = tokens(key.removePrefix(languagePrefix))
+                        for (bounds in matchedBounds(source, parts, imageWidth, imageHeight)) {
+                            val refreshed = cached.copy(left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom)
+                            overlayLabelCache.put(key, refreshed)
+                            add(PreviewView.TranslationLabel(refreshed.text, bounds.left, bounds.top, bounds.right, bounds.bottom))
+                        }
+                    }
+                }
+            }
+        }
+        preview.translationLabels = labels
+        full?.translationLabels = labels
+        preview.drawTranslationLabels = true
+        full?.drawTranslationLabels = true
+    }
+
+    private fun tokens(text: String): List<String> =
+        Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase()).map { it.value }.toList()
+
+    private fun matchedBounds(
+        source: List<String>,
+        parts: List<Pair<String, Word>>,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): List<RectF> {
+        if (source.isEmpty() || parts.size < source.size) return emptyList()
+        return (0..parts.size - source.size).mapNotNull { start ->
+            if (!(0 until source.size).all { parts[start + it].first == source[it] }) return@mapNotNull null
+            val matched = parts.subList(start, start + source.size).map { it.second }
+            RectF(
+                matched.minOf { it.left }.toFloat() / imageWidth,
+                matched.minOf { it.top }.toFloat() / imageHeight,
+                matched.maxOf { it.right }.toFloat() / imageWidth,
+                matched.maxOf { it.bottom }.toFloat() / imageHeight,
+            )
+        }
+    }
+
+    private companion object {
+        const val OVERLAY_OCR_INTERVAL_MS = 650L
     }
 
     // ---- start / stop (the phone connects to the console; the desktop reads a window)
@@ -683,12 +801,7 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
-    /**
-     * The phone turned sideways ([landscape]) or upright again. Sideways, the Play tab's picture is
-     * as wide as the screen, so its bottom (where the subtitles and their translations are) is below
-     * the screen's edge: the picture opens full screen instead, whole, with its translations. Turned
-     * upright again, that full screen closes (the one opened with its button stays).
-     */
+    /** A full-screen preview opened by rotation closes again when the phone is upright. */
     fun turned(landscape: Boolean) {
         if (landscape) {
             if (fullDialog == null && preview.picture != null && Prefs(h.act).preview) fullScreen(byTurning = true)
@@ -697,25 +810,7 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
-    /**
-     * The picture full screen, sideways (the desktop's full-screen preview), centred, with what each
-     * area shows now drawn over it (Core.onScreen: gone when the game's text goes). The preview's
-     * frames reach it through [picture], at up to the screen's width (the Play tab's smaller preview
-     * takes them at half size); the Play tab's own preview waits meanwhile. Opened by turning the
-     * phone ([byTurning]): it follows the phone, and closes when it's upright again.
-     */
-    /**
-     * The core's page drawn at the sizes it asks for, as on the desktop: a web view's text otherwise
-     * follows the phone's font size setting, and never goes under 8 px — over the small preview the
-     * game's words are 5 or 6 px high, and their Arabic came out half as big again as the English.
-     */
-    private fun overlaySizes(s: android.webkit.WebSettings) {
-        s.textZoom = 100
-        s.minimumFontSize = 1
-        s.minimumLogicalFontSize = 1
-    }
-
-    /** Keeps [page] (in the same FrameLayout as [picture]) exactly over the picture: its size and place. */
+    /** The full-screen picture and its OCR-positioned translation labels. */
     /** [v]'s surface given to the stream to draw its video in ([VideoOut]) while it's there, when [mine] says it's the one shown. */
     private fun showVideo(v: android.view.SurfaceView, mine: () -> Boolean) {
         v.holder.addCallback(object : android.view.SurfaceHolder.Callback {
@@ -749,44 +844,18 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
-    /**
-     * The overlay page's loader: a page that didn't load (the core's server slow to answer, the app just
-     * started) is loaded again a second later, its error page never shown over the picture.
-     */
-    private fun retryingPage(url: String) = object : android.webkit.WebViewClient() {
-        private var failed = false
-
-        override fun onPageStarted(view: android.webkit.WebView, started: String?, favicon: android.graphics.Bitmap?) {
-            failed = false
-        }
-
-        override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
-            if (!request.isForMainFrame) return
-            failed = true
-            view.visibility = View.INVISIBLE
-            view.postDelayed({ view.loadUrl(url) }, 1000)
-        }
-
-        override fun onPageFinished(view: android.webkit.WebView, loaded: String?) {
-            if (failed) return
-            if (view.visibility == View.INVISIBLE) view.visibility = View.VISIBLE
-        }
-    }
-
     private fun fullScreen(byTurning: Boolean = false) {
         if (fullDialog != null) return
         val d = Dialog(h.act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        // As on the desktop: the translations over the picture are the core's own drawing (its TV page:
-        // game pages, menus, the map and the buttons as well as the lines), the same size as the picture.
-        // (asked here too: the Play tab's copy comes later, from its first refresh)
-        val url = overlayUrl ?: App.core.localViewerUrl()
+        // The labels and their OCR positions follow the game picture into full screen.
         val big = PreviewView(k, cfg).apply {
             picture = preview.picture
             shown = preview.shown
             rtl = preview.rtl
-            // (without the core's page, the picture draws the lines itself)
-            drawText = url == null
+            drawText = false
+            translationLabels = preview.translationLabels
+            drawTranslationLabels = preview.drawTranslationLabels
             overVideo = true
         }
         val framePrefs = Prefs(h.act)
@@ -810,19 +879,6 @@ class PlayPanel(h: Host) : Panel(h) {
         // (the stream's video full screen, under the picture: see the Play tab's)
         val bigVideo = android.view.SurfaceView(h.act)
         showVideo(bigVideo) { true }
-        val page = url?.let { u ->
-            @android.annotation.SuppressLint("SetJavaScriptEnabled")
-            val w = android.webkit.WebView(h.act).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                settings.javaScriptEnabled = true
-                overlaySizes(settings)
-                isClickable = false
-                isFocusable = false
-                webViewClient = retryingPage(u)
-                loadUrl(u)
-            }
-            w
-        }
         // (the controls over the picture: close and snapshot at one end, the state at the other; a tap on the
         // picture hides or shows them, and they hide by themselves after a few seconds)
         val dot = View(h.act).apply { layoutParams = LinearLayout.LayoutParams(k.dp(8), k.dp(8)) }
@@ -894,7 +950,6 @@ class PlayPanel(h: Host) : Panel(h) {
             setBackgroundColor(Color.BLACK)
             addView(bigVideo, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
             addView(big, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            page?.let { addView(it, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START)) }
             addView(bigFrame, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             addView(controls, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             setOnClickListener { if (controls.visibility == View.VISIBLE) hide.run() else showControls() }
@@ -907,7 +962,6 @@ class PlayPanel(h: Host) : Panel(h) {
         showControls()
         pinOver(bigVideo, big)
         pinOver(bigFrame, big)
-        page?.let { pinOver(it, big) }
         d.setContentView(root)
         val before = h.act.requestedOrientation
         if (!byTurning) h.act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -945,7 +999,6 @@ class PlayPanel(h: Host) : Panel(h) {
             fullDialog = null
             fullByTurning = false
             Reader.previewWidth = Reader.PREVIEW_WIDTH
-            page?.destroy()
             // (the video back on the Play tab's preview)
             video.holder.surface?.takeIf { it.isValid }?.let { VideoOut.set(it) }
             if (!byTurning) h.act.requestedOrientation = before

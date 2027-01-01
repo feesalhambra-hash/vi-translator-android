@@ -10,7 +10,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Crashes.install(this)
-        core = Cores.create(this, MlKitRecognizer())
+        recognizer = MlKitRecognizer()
+        core = Cores.create(this, recognizer)
         // (the stream resolutions this app kept itself before the core had them: moved in, once)
         try {
             val prefs = Prefs(this)
@@ -30,6 +31,9 @@ class App : Application() {
     }
 
     companion object {
+        lateinit var recognizer: MlKitRecognizer
+            private set
+
         /** The translation core (the real one when this build has it, else the stand-in). */
         lateinit var core: Core
             private set

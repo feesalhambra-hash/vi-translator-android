@@ -243,6 +243,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         body.removeAllViews()
         panel?.close()
         App.reader?.preview = null
+        App.reader?.overlayPreview = null
         val p = when (screen) {
             "home" -> PlayPanel(this)
             "translator" -> TranslatorPanel(this)
@@ -386,6 +387,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         App.core.setListener(null)
         main.removeCallbacks(tick)
         App.reader?.preview = null
+        App.reader?.overlayPreview = null
         cfg.flush()
         super.onPause()
     }
@@ -403,6 +405,9 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
                 p.picture(bmp)
                 App.reader?.previewDrawn()
             }
+        } else null
+        App.reader?.overlayPreview = if (p != null && Prefs(this).preview) { bmp: Bitmap ->
+            main.post { p.overlayPicture(bmp) }
         } else null
     }
 
