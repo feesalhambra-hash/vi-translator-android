@@ -1,6 +1,7 @@
 package app.vitranslator.phone.read
 
 import android.graphics.Bitmap
+import android.media.Image
 import android.util.Log
 import app.vitranslator.phone.core.Recognizer
 import app.vitranslator.phone.core.Word
@@ -20,6 +21,12 @@ data class RecognizedTextBlock(
     val bottom: Int,
 )
 
+data class RecognizedCameraFrame(
+    val blocks: List<RecognizedTextBlock>,
+    val width: Int,
+    val height: Int,
+)
+
 /** Google ML Kit's text recognition (Latin script, on the phone), called synchronously by the core. */
 class MlKitRecognizer : Recognizer {
     private val client = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -30,7 +37,25 @@ class MlKitRecognizer : Recognizer {
 
     /** ML Kit's full text-block bounds, in the same upright image coordinates as [recognize]. */
     fun recognizeBlocks(bgra: ByteArray, width: Int, height: Int): List<RecognizedTextBlock> {
-        return recognizeText(bgra, width, height)?.textBlocks?.mapNotNull { block ->
+        return blocksOf(recognizeText(bgra, width, height))
+    }
+
+    /** Recognize the complete CameraX image directly, without passing it through the Neon crop path. */
+    fun recognizeCameraFrame(image: Image, rotationDegrees: Int): RecognizedCameraFrame {
+        val rotation = rotationDegrees.mod(360)
+        val width = if (rotation == 90 || rotation == 270) image.height else image.width
+        val height = if (rotation == 90 || rotation == 270) image.width else image.height
+        val recognized = try {
+            Tasks.await(client.process(InputImage.fromMediaImage(image, rotation)), 20, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            Log.w("MlKitRecognizer", "camera text recognition failed: $e")
+            null
+        }
+        return RecognizedCameraFrame(blocksOf(recognized), width, height)
+    }
+
+    private fun blocksOf(text: Text?): List<RecognizedTextBlock> {
+        return text?.textBlocks?.mapNotNull { block ->
             val bounds = block.boundingBox ?: return@mapNotNull null
             RecognizedTextBlock(block.text, bounds.left, bounds.top, bounds.right, bounds.bottom)
         } ?: emptyList()
