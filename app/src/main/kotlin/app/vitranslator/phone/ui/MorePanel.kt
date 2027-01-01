@@ -9,7 +9,7 @@ import app.vitranslator.phone.Updater
 
 /**
  * More: the less-used screens as tiles (Game profile, Read areas, Game pages, Snapshot), then the
- * app's own settings (its language, light or dark, the Preview switch, the version).
+ * app's own settings (its language, translation display, the Preview switch, the version).
  */
 class MorePanel(h: Host) : Panel(h) {
     override fun refresh() {
@@ -31,12 +31,11 @@ class MorePanel(h: Host) : Panel(h) {
             k.chevron(),
             gap = 6,
         )
-        val theme = k.segmented(listOf("dark" to T("Dark"), "light" to T("Light")), if (k.dark) "dark" else "light") { h.setDark(it == "dark") }
-            .apply { layoutParams = LinearLayout.LayoutParams(k.dp(170), -2) }
         val preview = k.switch("", Prefs(h.act).preview, small = true) {
             Prefs(h.act).preview = it
             h.previewChanged()
         }.apply { contentDescription = T("Preview") }
+        val appearance = k.text("بلايستيشن Electric Blue", k.base - 0.5f, k.muted)
         val version = k.text(Updater.current(h.act).let { if (it == "dev") it else "v$it" }, k.base - 0.5f, k.muted).apply {
             textDirection = View.TEXT_DIRECTION_LTR
         }
@@ -44,12 +43,52 @@ class MorePanel(h: Host) : Panel(h) {
             16,
             k.settingRow(R.drawable.ic_globe, T("App language"), language) { h.pickLanguage() },
             k.divider(),
-            k.settingRow(if (k.dark) R.drawable.ic_moon else R.drawable.ic_sun, T("Appearance"), theme),
+            k.settingRow(R.drawable.ic_moon, T("Appearance"), appearance),
             k.divider(),
             k.settingRow(R.drawable.ic_eye, T("Preview"), preview) { preview.performClick() },
             k.divider(),
             k.settingRow(R.drawable.ic_info, T("Version"), version),
         ).apply { setPadding(k.dp(16), k.dp(4), k.dp(16), k.dp(4)) })
+
+        add(k.section("إعدادات عرض الترجمة"))
+        val display = k.box(16)
+        display.addView(k.switch("عرض الترجمة على الصورة", cfg.bool("device_overlays", true)) {
+            cfg.put("device_overlays", it, now = true)
+        })
+        display.addView(k.divider())
+        display.addView(k.switch("عرض مربع الترجمة في الأسفل", Prefs(h.act).stackedLines) {
+            Prefs(h.act).stackedLines = it
+        })
+        display.addView(k.divider())
+        display.addView(k.switch("تلوين أزرار البلايستيشن", Prefs(h.act).colorPlayStationButtons) {
+            Prefs(h.act).colorPlayStationButtons = it
+        })
+        val buttonColors = listOf(
+            "cross" to ("×" to "#3b82f6"),
+            "circle" to ("○" to "#ef4444"),
+            "triangle" to ("△" to "#22c55e"),
+            "square" to ("□" to "#ec4899"),
+        )
+        for ((key, (label, default)) in buttonColors) {
+            display.addView(k.field(label, k.colorPick(Prefs(h.act).buttonColor(key, default)) {
+                Prefs(h.act).setButtonColor(key, it)
+            }))
+        }
+        val style = cfg.style()
+        display.addView(k.field("لون نص الترجمة", k.colorPick(style.optString("text_color", "#ffffff")) {
+            style.put("text_color", it)
+            cfg.touched("style")
+        }))
+        display.addView(k.field("لون خلفية الترجمة", k.colorPick(style.optString("bg_color", "#000000")) {
+            style.put("bg_color", it)
+            cfg.touched("style")
+        }))
+        val opacity = (style.optDouble("bg_opacity", 0.96) * 100).toFloat().coerceIn(0f, 100f)
+        display.addView(k.field("شفافية خلفية الترجمة", k.slider(0f, 100f, 1f, opacity, { "${it.toInt()}%" }) {
+            style.put("bg_opacity", it / 100.0)
+            cfg.touched("style")
+        }))
+        add(display)
     }
 
     private fun tiles(a: View, b: View) = LinearLayout(h.act).apply {

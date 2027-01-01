@@ -33,36 +33,32 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 
-/**
- * The desktop app's look ("Vice City", from its logo; ui/style.css), for Android views: a night-purple
- * base, a sunset pink → orange accent, a neon teal for "live". Dark is the main theme; light keeps
- * the accents on a soft, warm white. Every screen is built from the parts here.
- */
+/** The app-wide OLED black and PlayStation electric-blue palette. */
 class Kit(val ctx: Context, val dark: Boolean) {
     private val cache = HashMap<String, Typeface>()
 
     // ---- colours (style.css :root and [data-theme="dark"])
-    val bg = if (dark) 0xff0f0b17.toInt() else 0xfff7f3fa.toInt()
-    val panel = if (dark) 0xff17111f.toInt() else 0xffffffff.toInt()
-    val panel2 = if (dark) 0xff20182b.toInt() else 0xfff1eaf6.toInt()
-    val panel3 = if (dark) 0xff2a2038.toInt() else 0xffe9dff1.toInt()
-    val line = if (dark) 0xff2f2440.toInt() else 0xffe3d8ec.toInt()
-    val text = if (dark) 0xfff1ebf8.toInt() else 0xff241a31.toInt()
-    val muted = if (dark) 0xffa193b5.toInt() else 0xff6f6283.toInt()
-    val pink = if (dark) 0xffff5aa5.toInt() else 0xffe0367f.toInt()
-    val orange = if (dark) 0xffff9a4a.toInt() else 0xfff07a2a.toInt()
-    val neon = if (dark) 0xff3ef0d8.toInt() else 0xff0d9488.toInt()
-    val accentUi = if (dark) 0xffff6fae.toInt() else 0xffd42e78.toInt()
-    val accentSoft = if (dark) 0x1fff5aa5 else 0x1ae0367f
-    val stage = if (dark) 0xff07050b.toInt() else 0xff0d0915.toInt()
-    val ok = if (dark) 0xff3ef0d8.toInt() else 0xff0f8f6b.toInt()
-    val warn = if (dark) 0xffffb35c.toInt() else 0xffc2620a.toInt()
-    val err = if (dark) 0xffff7a7a.toInt() else 0xffdc2626.toInt()
+    val bg = 0xff070a0f.toInt()
+    val panel = 0xff111622.toInt()
+    val panel2 = 0xff171f2d.toInt()
+    val panel3 = 0xff1e2b3c.toInt()
+    val line = 0xff273244.toInt()
+    val text = 0xfff1f6ff.toInt()
+    val muted = 0xff9daec4.toInt()
+    val pink = 0xff00a8ff.toInt()
+    val orange = 0xff2563eb.toInt()
+    val neon = 0xff00a8ff.toInt()
+    val accentUi = 0xff00a8ff.toInt()
+    val accentSoft = 0x2a00a8ff
+    val stage = 0xff070a0f.toInt()
+    val ok = 0xff00a8ff.toInt()
+    val warn = 0xffffb35c.toInt()
+    val err = 0xffff7a7a.toInt()
 
     /** the read-area boxes (drawn over the dark game picture) */
-    val accent = 0xffffd25a.toInt()
-    val sunsetFrom = 0xffff4f9a.toInt()
-    val sunsetTo = 0xffff8a3d.toInt()
+    val accent = 0xff00a8ff.toInt()
+    val sunsetFrom = 0xff00a8ff.toInt()
+    val sunsetTo = 0xff2563eb.toInt()
 
     // ---- type: the desktop's Tajawal for right-to-left interfaces, the system's sans for the rest
     private val arabicUi = T.code in listOf("ar", "fa", "ur")
@@ -367,8 +363,8 @@ class Kit(val ctx: Context, val dark: Boolean) {
             minimumHeight = dp(touch)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             progress = ((value - min) / step).toInt().coerceIn(0, steps)
-            progressTintList = ColorStateList.valueOf(pink)
-            thumbTintList = ColorStateList.valueOf(pink)
+            progressTintList = ColorStateList.valueOf(accentUi)
+            thumbTintList = ColorStateList.valueOf(accentUi)
             progressBackgroundTintList = ColorStateList.valueOf(panel3)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
@@ -498,7 +494,7 @@ class Kit(val ctx: Context, val dark: Boolean) {
             label.text = c
         }
         paint(value)
-        val presets = listOf("#ffffff", "#ffd25a", "#3ef0d8", "#ff5aa5", "#ff9a4a", "#000000", "#1a1400", "#20182b")
+        val presets = listOf("#ffffff", "#ffff00", "#00ffff", "#ffd700", "#00a8ff", "#2563eb", "#000000", "#111622")
         val row = row(sw, label)
         sw.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
         row.minimumHeight = dp(touch)

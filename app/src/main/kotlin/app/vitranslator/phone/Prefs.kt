@@ -35,6 +35,25 @@ class Prefs(ctx: Context) {
         get() = p.getBoolean("preview", true)
         set(v) = p.edit().putBoolean("preview", v).apply()
 
+    var stackedLines: Boolean
+        get() = p.getBoolean("stacked_lines", true)
+        set(v) = p.edit().putBoolean("stacked_lines", v).apply()
+
+    var colorPlayStationButtons: Boolean
+        get() = p.getBoolean("color_playstation_buttons", true)
+        set(v) = p.edit().putBoolean("color_playstation_buttons", v).apply()
+
+    var translationDisplayDefaultsApplied: Boolean
+        get() = p.getBoolean("translation_display_defaults_applied", false)
+        set(v) = p.edit().putBoolean("translation_display_defaults_applied", v).apply()
+
+    fun buttonColor(button: String, default: String): String =
+        p.getString("button_color_$button", default) ?: default
+
+    fun setButtonColor(button: String, color: String) {
+        p.edit().putString("button_color_$button", color).apply()
+    }
+
     /** the screen last left: one of the bottom bar's (home, translator, source, show, more) or More's (profile, areas, pages, snapshot) */
     var lastScreen: String
         get() = p.getString("screen", "home") ?: "home"

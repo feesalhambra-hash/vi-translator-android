@@ -61,9 +61,10 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = Prefs(this)
+        prefs.dark = true
         screen = (savedInstanceState?.getString("screen") ?: prefs.lastScreen).takeIf { it in SCREENS } ?: "home"
         T.load(this, prefs.uiLanguage.ifEmpty { "en" })
-        k = Kit(this, prefs.dark)
+        k = Kit(this, true)
         window.decorView.setBackgroundColor(k.bg)
         setContentView(FrameLayout(this).apply { setBackgroundColor(k.bg) })
         // the settings come from the core (its files): a moment off the main thread, then the screen
@@ -75,6 +76,16 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
             }
             ui {
                 cfg.set(json)
+                if (!prefs.translationDisplayDefaultsApplied) {
+                    val style = cfg.style()
+                    if (style.optString("bg_color", "#000000") == "#000000" &&
+                        kotlin.math.abs(style.optDouble("bg_opacity", 0.65) - 0.65) < 0.001
+                    ) {
+                        style.put("bg_opacity", 0.96)
+                        cfg.touched("style")
+                    }
+                    prefs.translationDisplayDefaultsApplied = true
+                }
                 // the interface language and the theme are the desktop's settings; the phone's language picks the first
                 var lang = cfg.str("ui_lang")
                 if (lang.isEmpty()) {
@@ -82,10 +93,9 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
                     lang = T.fromLocale(Locale.getDefault())
                     cfg.put("ui_lang", lang)
                 }
-                val dark = cfg.str("theme", "dark") != "light"
-                if (lang != prefs.uiLanguage || dark != prefs.dark) {
+                if (cfg.str("theme", "dark") != "dark") cfg.put("theme", "dark", now = true)
+                if (lang != prefs.uiLanguage) {
                     prefs.uiLanguage = lang
-                    prefs.dark = dark
                     cfg.flush()
                     recreate()
                     return@ui
@@ -366,7 +376,6 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         Live.watch(this)
         App.core.setListener(this)
         main.post(tick)
-        Updater.check(this) { main.post { showUpdate() } }
         if (loaded) {
             changed()
             showUpdate()

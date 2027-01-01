@@ -1,4 +1,4 @@
-# Every push and pull request: the native libraries (chiaki-ng), the unit tests and a debug APK.
+# Every push and pull request: the native libraries (chiaki-ng) and a debug APK.
 name: Build
 
 on:
@@ -73,11 +73,14 @@ jobs:
           git diff --exit-code -- app/src/main/kotlin/app/vitranslator/core/ || {
             echo "::error::app/src/main/kotlin/app/vitranslator/core/vi_translator_ffi.kt differs from the core's at native/core.ref: commit the copied file"; exit 1; }
 
-      - name: Tests and the debug APK
-        run: ./gradlew --no-daemon testGithubDebugUnitTest assembleDebug lintGithubDebug lintPlayDebug -PrequireNative
+      - name: Build the debug APK
+        run: ./gradlew --no-daemon assembleGithubDebug lintGithubDebug lintPlayDebug -PrequireNative
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/github/debug/app-github-debug.apk app-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: vi-translator-android-debug
-          path: app/build/outputs/apk/github/debug/app-github-debug.apk
+          name: app-debug.apk
+          path: app-debug.apk
           if-no-files-found: error

@@ -352,18 +352,18 @@ class ShowPanel(h: Host) : Panel(h) {
         val screen = android.widget.FrameLayout(h.act).apply {
             background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xff3a1a5c.toInt(), 0xffc2407a.toInt(), 0xffff8a3d.toInt()),
+                intArrayOf(0xff070a0f.toInt(), 0xff2563eb.toInt(), 0xff00a8ff.toInt()),
             ).apply {
                 cornerRadius = k.dp(10).toFloat()
-                setStroke(k.dp(2), 0xff8a7fa0.toInt())
+                setStroke(k.dp(2), 0xff00a8ff.toInt())
             }
             clipToOutline = true
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            addView(View(h.act).apply { background = k.round(0xffffd98a.toInt(), 999) }, android.widget.FrameLayout.LayoutParams(k.dp(28), k.dp(28), android.view.Gravity.CENTER).apply { topMargin = k.dp(8) })
-            addView(View(h.act).apply { setBackgroundColor(0xff120c1c.toInt()) }, android.widget.FrameLayout.LayoutParams(-1, k.dp(18), android.view.Gravity.BOTTOM))
+            addView(View(h.act).apply { background = k.round(k.accent, 999) }, android.widget.FrameLayout.LayoutParams(k.dp(28), k.dp(28), android.view.Gravity.CENTER).apply { topMargin = k.dp(8) })
+            addView(View(h.act).apply { setBackgroundColor(k.panel) }, android.widget.FrameLayout.LayoutParams(-1, k.dp(18), android.view.Gravity.BOTTOM))
             addView(View(h.act).apply { background = k.round(Color.WHITE, 2) }, android.widget.FrameLayout.LayoutParams(k.dp(54), k.dp(3), android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply { bottomMargin = k.dp(8) })
         }
-        val stand = View(h.act).apply { background = k.round(0xff8a7fa0.toInt(), 999) }
+        val stand = View(h.act).apply { background = k.round(0xff2563eb.toInt(), 999) }
         return k.column().apply {
             gravity = android.view.Gravity.CENTER_HORIZONTAL
             addView(screen, LinearLayout.LayoutParams(k.dp(110), k.dp(70)))

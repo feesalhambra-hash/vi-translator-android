@@ -104,7 +104,7 @@ class StubCore(context: Context, private val recognizer: Recognizer) : Core {
                     .put("w", (it.right - it.left).toDouble()).put("h", (it.bottom - it.top).toDouble()).put("placement", "over").put("font_scale", 1.0)
             }))
             .put("style", JSONObject().put("font_family", "Tajawal").put("font_size", 26.0).put("bold", true).put("text_color", "#ffffff")
-                .put("bg_color", "#000000").put("bg_opacity", 0.65).put("outline_color", "#000000").put("outline_width", 0.0).put("shadow", true)
+                .put("bg_color", "#000000").put("bg_opacity", 0.96).put("outline_color", "#000000").put("outline_width", 0.0).put("shadow", true)
                 .put("padding", 10.0).put("radius", 10.0).put("line_height", 1.5).put("keep_colors", true))
             .put("pages", JSONObject()).put("timing", JSONObject())
         val defaults = JSONObject().put("engine", "local").put("target_lang", language).put("overlays_enabled", true).put("live_translations", true)

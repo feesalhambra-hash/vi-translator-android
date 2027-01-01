@@ -571,17 +571,30 @@ class PagesPanel(h: Host) : Panel(h) {
                 readerField(k, cfg, keys)?.let { card.addView(it) }
             }
         }
-        card.addView(k.button(T("Dialogue only")) {
-            for (g in groups) setGroup(g, false)
+        fun setAll(on: Boolean) {
+            for (g in groups) setGroup(g, on)
             for (i in 0 until options.length()) {
                 val id = options.getJSONObject(i).optString("id")
-                more.put(id, false)
-                cfg.setShown("page", id, false)
+                more.put(id, on)
+                cfg.setShown("page", id, on)
             }
             cfg.touched("profile_opts")
             draw(box, script, game)
-        }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = k.dp(12) } })
-        card.addView(k.muted(T("Turns off everything here except the dialogue and subtitles."), small = true).apply { setPadding(0, k.dp(6), 0, 0) })
+        }
+        val fullScreenOn = groups.any { groupOn(it) } ||
+            (0 until options.length()).any { optionOn(options, more, options.getJSONObject(it).optString("id")) }
+        card.addView(k.switch("ترجمة الشاشة كلها (والقوائم أيضاً)", fullScreenOn) { setAll(it) })
+        card.addView(k.muted(T("Translate every detected game page and reading area in addition to dialogue."), small = true))
+        card.addView(k.switch("ترجمة مكان الحوار فقط", !fullScreenOn) { setAll(!it) })
+        card.addView(k.muted(T("Dialogue and subtitles stay on; other areas and menus are turned off."), small = true))
+        if ((0 until options.length()).any { options.getJSONObject(it).optString("id") == "buttons" }) {
+            card.addView(k.switch("ترجمة تلميحات الأزرار (اضغط R1...)", optionOn(options, more, "buttons")) { on ->
+                more.put("buttons", on)
+                cfg.setShown("page", "buttons", on)
+                cfg.touched("profile_opts")
+                draw(box, script, game)
+            })
+        }
         card.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) }
         box.addView(card)
     }

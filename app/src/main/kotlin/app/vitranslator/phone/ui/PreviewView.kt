@@ -354,7 +354,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
 
     companion object {
         /** the translation regions' blue, to tell them apart from the yellow read areas */
-        const val BLUE = 0xff5db6e5.toInt()
+        const val BLUE = 0xff00a8ff.toInt()
 
         /** how often a preview over a video surface looks whether the video started or stopped */
         const val VIDEO_CHECK_MS = 400L

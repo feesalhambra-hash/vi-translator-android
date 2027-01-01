@@ -73,12 +73,15 @@ class PlayPanel(h: Host) : Panel(h) {
     }
     /** where the translations are shown, each switched on or off at once (the desktop's Play "Show on" card) */
     private val outputs = k.column()
+    private val liveSection = k.column()
     private var tvs: List<app.vitranslator.phone.core.Tv> = emptyList()
     private var ticks = 0
     private var allOffShown = false
     private val log = k.column()
     private val paused: TextView
     private var langs = App.core.languages()
+    private data class CachedLineView(val root: View, val original: TextView, val translation: TextView)
+    private val lineViews = LinkedHashMap<Long, CachedLineView>()
 
     /** lines older than this were cleared from the list (clear) */
     private var clearedAt = 0L
@@ -118,7 +121,7 @@ class PlayPanel(h: Host) : Panel(h) {
             contentDescription = T("Game profile")
             setOnClickListener { h.go("profile") }
         }
-        add(k.row(logo, k.grow(k.text("VI Translator", k.base + 4f, k.text, k.heavy)), profileChip, gap = 12).apply {
+        add(k.row(logo, k.grow(k.text("بلاي ترانس · PlayTrans", k.base + 4f, k.text, k.heavy)), profileChip, gap = 12).apply {
             setPadding(0, k.dp(10), 0, k.dp(2))
         })
 
@@ -218,7 +221,11 @@ class PlayPanel(h: Host) : Panel(h) {
             },
             k.iconButton(R.drawable.ic_fullscreen, T("Live translations full screen")) { liveFullScreen() },
         )
-        add(k.box(14, head, k.gap(6), log).apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
+        liveSection.addView(head)
+        liveSection.addView(k.gap(6))
+        liveSection.addView(log)
+        liveSection.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) }
+        add(liveSection)
     }
 
     /** A quick switch as a card: its icon, its switch, its name, and whether it is on. */
@@ -249,13 +256,15 @@ class PlayPanel(h: Host) : Panel(h) {
                 overlayUrl = url
                 tvPage.webViewClient = retryingPage(url)
                 tvPage.loadUrl(url)
-                tvPage.visibility = View.VISIBLE
+                tvPage.visibility = if (cfg.bool("device_overlays", true)) View.VISIBLE else View.GONE
                 // (the TV page draws the translations: the preview's own drawing of them stops)
                 preview.drawText = false
             }
         }
         // (without the core's TV page, the preview draws the translations itself: this phone's overlay switch too)
-        if (overlayUrl == null) preview.drawText = cfg.bool("device_overlays", true)
+        val overlaysOnPhone = cfg.bool("device_overlays", true)
+        if (overlayUrl == null) preview.drawText = overlaysOnPhone
+        else tvPage.visibility = if (overlaysOnPhone) View.VISIBLE else View.GONE
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
         // (stopped: the picture goes — the stream's video surface kept its last frame on screen, frozen; hidden, its
         // surface goes with it, and a new one comes when it's shown again for the next stream)
@@ -297,6 +306,7 @@ class PlayPanel(h: Host) : Panel(h) {
         glance()
         listTvs()
         paused.visibility = if (cfg.bool("live_translations", true)) View.GONE else View.VISIBLE
+        liveSection.visibility = if (Prefs(h.act).stackedLines) View.VISIBLE else View.GONE
         lines()
     }
 
@@ -308,7 +318,7 @@ class PlayPanel(h: Host) : Panel(h) {
             !on -> {
                 stageMsg.addView(k.icon(R.drawable.ic_eye_off, k.muted, 28))
                 stageMsg.addView(k.text(T("Preview is off"), k.base + 1f, Color.WHITE, k.bold).apply { gravity = Gravity.CENTER; setPadding(0, k.dp(6), 0, 0) })
-                stageMsg.addView(k.text(T("Translations keep working. Turn it on to see the game here."), k.base - 1.5f, 0xffa193b5.toInt()).apply { gravity = Gravity.CENTER })
+                stageMsg.addView(k.text(T("Translations keep working. Turn it on to see the game here."), k.base - 1.5f, k.muted).apply { gravity = Gravity.CENTER })
                 stageMsg.addView(k.button(T("Turn on preview")) {
                     Prefs(h.act).preview = true
                     h.rerender()
@@ -327,7 +337,7 @@ class PlayPanel(h: Host) : Panel(h) {
                     Live.state == Live.State.CONNECTING && !detail.isNullOrBlank() -> detail
                     else -> T("Waiting for the console's picture…")
                 }
-                val color = if (Live.state == Live.State.FAILED && !detail.isNullOrBlank()) 0xffff8a80.toInt() else 0xffa193b5.toInt()
+                val color = if (Live.state == Live.State.FAILED && !detail.isNullOrBlank()) 0xffff8a80.toInt() else k.muted
                 stageMsg.addView(k.text(msg, k.base - 1.5f, color).apply { gravity = Gravity.CENTER; setPadding(k.dp(20), k.dp(4), k.dp(20), 0) })
                 stageMsg.background = null
             }
@@ -476,23 +486,61 @@ class PlayPanel(h: Host) : Panel(h) {
         liveFull?.update()
         log.removeAllViews()
         if (ls.isEmpty()) {
+            lineViews.clear()
             log.addView(k.muted(T("Translations appear here as the game shows text."), small = true).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, k.dp(14), 0, k.dp(14))
             })
             return
         }
-        for (l in ls.take(30)) log.addView(lineView(l, rtl))
+        val visible = ls.take(30)
+        val ids = visible.mapTo(HashSet<Long>()) { it.id }
+        lineViews.keys.retainAll(ids)
+        for (l in visible) {
+            val cached = lineViews.getOrPut(l.id) { lineView(rtl) }
+            updateLineView(cached, l, rtl)
+            log.addView(cached.root)
+        }
     }
 
-    private fun lineView(l: Line, rtl: Boolean) = k.column(
-        k.text(l.original, k.base - 1f, k.muted).apply { textDirection = View.TEXT_DIRECTION_LTR },
-        k.text(l.translated.ifEmpty { "…" }, k.base + 2.5f, k.text, if (rtl) k.font("Tajawal-Bold.ttf") else k.bold).apply {
+    private fun lineView(rtl: Boolean): CachedLineView {
+        val original = k.text("", k.base - 1f, k.muted).apply { textDirection = View.TEXT_DIRECTION_LTR }
+        val translation = k.text("", k.base + 2.5f, k.text, if (rtl) k.font("Tajawal-Bold.ttf") else k.bold).apply {
             textDirection = if (rtl) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
-        },
-    ).apply {
-        setPadding(0, k.dp(8), 0, k.dp(8))
-        background = k.round(Color.TRANSPARENT, 0)
+            gravity = Gravity.CENTER
+        }
+        val root = k.column(original, translation).apply { setPadding(0, k.dp(8), 0, k.dp(8)) }
+        return CachedLineView(root, original, translation)
+    }
+
+    private fun updateLineView(cached: CachedLineView, line: Line, rtl: Boolean) {
+        if (cached.original.text.toString() != line.original) cached.original.text = line.original
+        cached.translation.textDirection = if (rtl) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
+        cached.translation.typeface = if (rtl) k.font("Tajawal-Bold.ttf") else k.bold
+        cached.translation.setTextColor(Kit.parse(cfg.style().optString("text_color", "#ffffff")))
+        val value = line.translated.ifEmpty { "…" }
+        if (cached.translation.text.toString() == value) return
+        if (!Prefs(h.act).colorPlayStationButtons) {
+            cached.translation.text = value
+            return
+        }
+        val styled = android.text.SpannableString(value)
+        val prefs = Prefs(h.act)
+        val colors = mapOf(
+            '×' to prefs.buttonColor("cross", "#3b82f6"),
+            '○' to prefs.buttonColor("circle", "#ef4444"),
+            '△' to prefs.buttonColor("triangle", "#22c55e"),
+            '□' to prefs.buttonColor("square", "#ec4899"),
+        )
+        for ((symbol, color) in colors) {
+            val parsed = android.graphics.Color.parseColor(color)
+            var at = styled.indexOf(symbol)
+            while (at >= 0) {
+                styled.setSpan(android.text.style.ForegroundColorSpan(parsed), at, at + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                at = styled.indexOf(symbol, at + 1)
+            }
+        }
+        cached.translation.text = styled
     }
 
     private fun snapshot() {

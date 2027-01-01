@@ -79,7 +79,7 @@ class LiveFull(
             setBackgroundColor(0xcc000000.toInt())
             addView(pill("A−", T("Smaller text")) { resize(-SIZE_STEP) })
             addView(sizeLabel.apply {
-                setTextColor(0xffbdb3cc.toInt())
+                setTextColor(k.muted)
                 textSize = k.base - 2f
                 typeface = k.bold
                 gravity = Gravity.CENTER
@@ -132,7 +132,7 @@ class LiveFull(
         if (ls.isEmpty()) {
             list.addView(TextView(act).apply {
                 text = T("Translations appear here as the game shows text.")
-                setTextColor(0xff8f84a3.toInt())
+                setTextColor(k.muted)
                 textSize = k.base + 1f
                 gravity = Gravity.CENTER
                 setPadding(k.dp(24), k.dp(24), k.dp(24), k.dp(24))
@@ -156,7 +156,7 @@ class LiveFull(
         }
         if (prefs.liveEnglish && l.original.isNotBlank()) col.addView(TextView(act).apply {
             text = l.original
-            setTextColor(0xff9a90ad.toInt())
+            setTextColor(k.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, (size * 0.5f).coerceAtLeast(13f))
             textDirection = View.TEXT_DIRECTION_LTR
             textAlignment = if (rtl) View.TEXT_ALIGNMENT_VIEW_END else View.TEXT_ALIGNMENT_VIEW_START
