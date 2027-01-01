@@ -1,6 +1,15 @@
 package app.vitranslator.phone
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.nio.ByteBuffer
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /** The user's choices, kept across runs. */
 class Prefs(ctx: Context) {
@@ -24,6 +33,41 @@ class Prefs(ctx: Context) {
     var uiLanguage: String
         get() = p.getString("ui_language", "") ?: ""
         set(v) = p.edit().putString("ui_language", v).apply()
+
+    /** DeepL API key, encrypted with a device-bound Android Keystore key before it reaches preferences. */
+    var deepLApiKey: String
+        get() {
+            val encrypted = p.getString(DEEPL_KEY, null) ?: return ""
+            return try {
+                val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
+                val buffer = ByteBuffer.wrap(bytes)
+                val iv = ByteArray(buffer.int).also(buffer::get)
+                val ciphertext = ByteArray(buffer.remaining()).also(buffer::get)
+                Cipher.getInstance("AES/GCM/NoPadding").run {
+                    init(Cipher.DECRYPT_MODE, deepLSecretKey(), GCMParameterSpec(128, iv))
+                    String(doFinal(ciphertext), Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("Prefs", "could not decrypt DeepL API key; using translation fallback", e)
+                ""
+            }
+        }
+        set(value) {
+            val key = value.trim()
+            if (key.isEmpty()) {
+                p.edit().remove(DEEPL_KEY).apply()
+                return
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, deepLSecretKey())
+            val encrypted = cipher.doFinal(key.toByteArray(Charsets.UTF_8))
+            val encoded = ByteBuffer.allocate(4 + cipher.iv.size + encrypted.size)
+                .putInt(cipher.iv.size)
+                .put(cipher.iv)
+                .put(encrypted)
+                .array()
+            p.edit().putString(DEEPL_KEY, Base64.encodeToString(encoded, Base64.NO_WRAP)).apply()
+        }
 
     /** dark theme (the desktop's "theme" setting, kept here too for the first frame) */
     var dark: Boolean
@@ -144,4 +188,27 @@ class Prefs(ctx: Context) {
     var liveRotation: String
         get() = p.getString("live_rotation", "auto") ?: "auto"
         set(v) = p.edit().putString("live_rotation", v).apply()
+
+    private fun deepLSecretKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(DEEPL_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(
+                KeyGenParameterSpec.Builder(
+                    DEEPL_KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true)
+                    .build(),
+            )
+            generateKey()
+        }
+    }
+
+    private companion object {
+        const val DEEPL_KEY = "deepl_api_key_encrypted"
+        const val DEEPL_KEY_ALIAS = "vi-translator-deepl-api-key"
+    }
 }
