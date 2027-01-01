@@ -36,8 +36,26 @@ class Prefs(ctx: Context) {
         set(v) = p.edit().putBoolean("preview", v).apply()
 
     var stackedLines: Boolean
-        get() = p.getBoolean("stacked_lines", true)
+        get() = p.getBoolean("stacked_lines", false)
         set(v) = p.edit().putBoolean("stacked_lines", v).apply()
+
+    /** Reading frame position as fractions of the game picture. */
+    var readingFrameX: Float
+        get() = p.getFloat("reading_frame_x", 0.05f)
+        set(v) = p.edit().putFloat("reading_frame_x", v).apply()
+    var readingFrameY: Float
+        get() = p.getFloat("reading_frame_y", 0.58f)
+        set(v) = p.edit().putFloat("reading_frame_y", v).apply()
+    var readingFrameW: Float
+        get() = p.getFloat("reading_frame_w", 0.90f)
+        set(v) = p.edit().putFloat("reading_frame_w", v).apply()
+    var readingFrameH: Float
+        get() = p.getFloat("reading_frame_h", 0.32f)
+        set(v) = p.edit().putFloat("reading_frame_h", v).apply()
+
+    var readingFrameEnabled: Boolean
+        get() = p.getBoolean("reading_frame_enabled", true)
+        set(v) = p.edit().putBoolean("reading_frame_enabled", v).apply()
 
     var colorPlayStationButtons: Boolean
         get() = p.getBoolean("color_playstation_buttons", true)

@@ -249,8 +249,6 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
             "show" -> ShowPanel(this)
             "more" -> MorePanel(this)
             "snapshot" -> SnapshotPanel(this)
-            "profile" -> ProfilePanel(this)
-            "areas" -> AreasPanel(this)
             "pages" -> PagesPanel(this)
             else -> SourcePanel(this)
         }
@@ -535,7 +533,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
 
     companion object {
         /** More's screens, with their names */
-        val MORE_TITLES = mapOf("profile" to "Game profile", "areas" to "Read areas", "pages" to "Game pages", "snapshot" to "Snapshot")
+        val MORE_TITLES = mapOf("pages" to "Game pages", "snapshot" to "Snapshot")
         val MORE_SCREENS = MORE_TITLES.keys
         val SCREENS = setOf("home", "translator", "source", "show", "more") + MORE_SCREENS
 
