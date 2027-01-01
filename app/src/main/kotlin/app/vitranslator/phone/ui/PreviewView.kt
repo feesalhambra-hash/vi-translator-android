@@ -196,17 +196,20 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
     }
 
     private fun drawTranslationLabels(c: Canvas) {
-        val scale = height / 1080f
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            textSize = max(k.dp(14).toFloat(), 30f * scale)
             typeface = k.font("Tajawal-Bold.ttf")
         }
         val horizontalPad = k.dp(8).toFloat()
-        val verticalPad = k.dp(4).toFloat()
+        val maxVerticalPad = k.dp(4).toFloat()
         val corner = k.dp(7).toFloat()
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xCC000000.toInt()
+        }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(0xA8, 0xE0, 0x63)
+            style = Paint.Style.STROKE
+            strokeWidth = k.dp(1).toFloat()
         }
         c.save()
         c.clipRect(0f, 0f, width.toFloat(), height.toFloat())
@@ -218,17 +221,43 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
                 label.right * width,
                 label.bottom * height,
             )
+            if (anchor.height() <= 0f) continue
+            val verticalPad = minOf(maxVerticalPad, anchor.height() * 0.1f)
+            val availableTextHeight = (anchor.height() - 2 * verticalPad).coerceAtLeast(1f)
             val maxTextWidth = (width - 2 * horizontalPad).coerceAtLeast(1f)
-            val textWidth = ceil(paint.measureText(label.text)).toFloat().coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
-            val layout = StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, textWidth)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setTextDirection(if (rtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
-                .build()
+            paint.textSize = anchor.height().coerceAtLeast(1f)
+            fun makeLayout(textWidth: Int) =
+                StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, textWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setTextDirection(if (rtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
+                    .build()
+            var attempt = 0
+            while (attempt < 3) {
+                val measuredWidth = ceil(paint.measureText(label.text)).toFloat()
+                    .coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
+                val measuredLayout = makeLayout(measuredWidth)
+                if (measuredLayout.height <= availableTextHeight) break
+                paint.textSize = (paint.textSize * availableTextHeight / measuredLayout.height).coerceAtLeast(1f)
+                attempt++
+            }
+            val textWidth = ceil(paint.measureText(label.text)).toFloat()
+                .coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
+            val layout = makeLayout(textWidth)
             val boxWidth = minOf(width.toFloat(), max(anchor.width(), textWidth + 2 * horizontalPad))
             val boxHeight = max(anchor.height(), layout.height + 2 * verticalPad)
             val left = (anchor.centerX() - boxWidth / 2f).coerceIn(0f, width - boxWidth)
             val top = (anchor.centerY() - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
             c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
+            val borderInset = border.strokeWidth / 2f
+            c.drawRoundRect(
+                left + borderInset,
+                top + borderInset,
+                left + boxWidth - borderInset,
+                top + boxHeight - borderInset,
+                corner,
+                corner,
+                border,
+            )
             c.save()
             c.translate(left + horizontalPad, top + (boxHeight - layout.height) / 2f)
             layout.draw(c)
