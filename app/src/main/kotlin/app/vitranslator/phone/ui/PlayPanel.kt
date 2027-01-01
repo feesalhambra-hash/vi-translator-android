@@ -18,10 +18,10 @@ import app.vitranslator.phone.App
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
 import app.vitranslator.phone.core.Line
-import app.vitranslator.phone.core.Word
 import app.vitranslator.phone.ps.Ps5
 import app.vitranslator.phone.ps.VideoOut
 import app.vitranslator.phone.ps.chiaki.Chiaki
+import app.vitranslator.phone.read.RecognizedTextBlock
 import app.vitranslator.phone.read.Reader
 import app.vitranslator.phone.run.Live
 import app.vitranslator.phone.run.TranslateService
@@ -95,7 +95,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
     @Volatile private var overlayOcrAt = 0L
     @Volatile private var overlayOcrGeneration = 0L
-    @Volatile private var overlayWords: List<Word> = emptyList()
+    @Volatile private var overlayBlocks: List<RecognizedTextBlock> = emptyList()
     @Volatile private var overlayImageWidth = 0
     @Volatile private var overlayImageHeight = 0
     private data class OverlayOcrFrame(val bitmap: Bitmap, val recycle: Boolean, val generation: Long)
@@ -419,7 +419,7 @@ class PlayPanel(h: Host) : Panel(h) {
                 preview.picture = null
                 preview.translationLabels = emptyList()
                 full?.translationLabels = emptyList()
-                overlayWords = emptyList()
+                overlayBlocks = emptyList()
                 stageMessage()
             }
         }
@@ -776,10 +776,10 @@ class PlayPanel(h: Host) : Panel(h) {
             }
             val bytes = ByteArray(width * height * 4)
             image.copyPixelsToBuffer(ByteBuffer.wrap(bytes))
-            val words = App.recognizer.recognize(bytes, width, height)
+            val blocks = App.recognizer.recognizeBlocks(bytes, width, height)
             h.ui {
                 if (frame.generation != overlayOcrGeneration) return@ui
-                overlayWords = words
+                overlayBlocks = blocks
                 overlayImageWidth = width
                 overlayImageHeight = height
                 refreshTranslationLabels()
@@ -816,9 +816,6 @@ class PlayPanel(h: Host) : Panel(h) {
                 .values
                 .mapNotNull { it.maxByOrNull(Line::id) }
                 .filter { it.original.isNotBlank() && it.translated.isNotBlank() }
-            val parts = overlayWords.sortedBy { it.line }.flatMap { word ->
-                tokens(word.text).map { it to word }
-            }
             val activeKeys = HashSet<String>()
             active.flatMap { line ->
                 val source = tokens(line.original)
@@ -826,7 +823,7 @@ class PlayPanel(h: Host) : Panel(h) {
                 val key = "${cfg.str("target_lang", "ar")}:${source.joinToString(" ")}"
                 activeKeys.add(key)
                 val hits = ArrayList<PreviewView.TranslationLabel>()
-                for (bounds in matchedBounds(source, parts, imageWidth, imageHeight)) {
+                for (bounds in matchedBounds(source, overlayBlocks, imageWidth, imageHeight)) {
                     val cached = CachedOverlayLabel(line.translated, bounds.left, bounds.top, bounds.right, bounds.bottom)
                     overlayLabelCache.put(key, cached)
                     hits.add(PreviewView.TranslationLabel(line.translated, bounds.left, bounds.top, bounds.right, bounds.bottom))
@@ -845,7 +842,7 @@ class PlayPanel(h: Host) : Panel(h) {
                     for ((key, cached) in overlayLabelCache.snapshot()) {
                         if (!key.startsWith(languagePrefix) || key in activeKeys) continue
                         val source = tokens(key.removePrefix(languagePrefix))
-                        for (bounds in matchedBounds(source, parts, imageWidth, imageHeight)) {
+                        for (bounds in matchedBounds(source, overlayBlocks, imageWidth, imageHeight)) {
                             val refreshed = cached.copy(left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom)
                             overlayLabelCache.put(key, refreshed)
                             add(PreviewView.TranslationLabel(refreshed.text, bounds.left, bounds.top, bounds.right, bounds.bottom))
@@ -865,19 +862,28 @@ class PlayPanel(h: Host) : Panel(h) {
 
     private fun matchedBounds(
         source: List<String>,
-        parts: List<Pair<String, Word>>,
+        blocks: List<RecognizedTextBlock>,
         imageWidth: Int,
         imageHeight: Int,
     ): List<RectF> {
-        if (source.isEmpty() || parts.size < source.size) return emptyList()
-        return (0..parts.size - source.size).mapNotNull { start ->
-            if (!(0 until source.size).all { parts[start + it].first == source[it] }) return@mapNotNull null
-            val matched = parts.subList(start, start + source.size).map { it.second }
+        if (source.isEmpty() || imageWidth <= 0 || imageHeight <= 0) return emptyList()
+        return blocks.mapNotNull { block ->
+            val blockTokens = tokens(block.text)
+            val found = blockTokens.size >= source.size &&
+                (0..blockTokens.size - source.size).any { start ->
+                    source.indices.all { blockTokens[start + it] == source[it] }
+                }
+            if (!found) return@mapNotNull null
+            val left = block.left.coerceIn(0, imageWidth)
+            val top = block.top.coerceIn(0, imageHeight)
+            val right = block.right.coerceIn(0, imageWidth)
+            val bottom = block.bottom.coerceIn(0, imageHeight)
+            if (right <= left || bottom <= top) return@mapNotNull null
             RectF(
-                matched.minOf { it.left }.toFloat() / imageWidth,
-                matched.minOf { it.top }.toFloat() / imageHeight,
-                matched.maxOf { it.right }.toFloat() / imageWidth,
-                matched.maxOf { it.bottom }.toFloat() / imageHeight,
+                left.toFloat() / imageWidth,
+                top.toFloat() / imageHeight,
+                right.toFloat() / imageWidth,
+                bottom.toFloat() / imageHeight,
             )
         }
     }
