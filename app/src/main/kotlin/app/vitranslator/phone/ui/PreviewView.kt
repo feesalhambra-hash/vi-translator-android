@@ -219,13 +219,13 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
     private fun drawTranslationLabels(c: Canvas) {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            typeface = k.font("Tajawal-Bold.ttf")
+            typeface = if (rtl) k.font("Tajawal-Bold.ttf") else k.bold
         }
         val horizontalPad = k.dp(8).toFloat()
         val maxVerticalPad = k.dp(4).toFloat()
         val corner = k.dp(7).toFloat()
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCC000000.toInt()
+            color = 0xD9000000.toInt()
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pillBorderColor

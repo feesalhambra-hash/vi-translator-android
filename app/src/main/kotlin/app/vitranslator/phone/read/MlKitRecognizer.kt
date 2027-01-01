@@ -12,21 +12,41 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
+data class RecognizedTextBlock(
+    val text: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+)
+
 /** Google ML Kit's text recognition (Latin script, on the phone), called synchronously by the core. */
 class MlKitRecognizer : Recognizer {
     private val client = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     override fun recognize(bgra: ByteArray, width: Int, height: Int): List<Word> {
-        if (width <= 0 || height <= 0 || bgra.size < width * height * 4) return emptyList()
+        return recognizeText(bgra, width, height)?.let { wordsOf(it) } ?: emptyList()
+    }
+
+    /** ML Kit's full text-block bounds, in the same upright image coordinates as [recognize]. */
+    fun recognizeBlocks(bgra: ByteArray, width: Int, height: Int): List<RecognizedTextBlock> {
+        return recognizeText(bgra, width, height)?.textBlocks?.mapNotNull { block ->
+            val bounds = block.boundingBox ?: return@mapNotNull null
+            RecognizedTextBlock(block.text, bounds.left, bounds.top, bounds.right, bounds.bottom)
+        } ?: emptyList()
+    }
+
+    private fun recognizeText(bgra: ByteArray, width: Int, height: Int): Text? {
+        if (width <= 0 || height <= 0 || bgra.size < width * height * 4) return null
         // (grey: the channel order doesn't matter)
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bgra, 0, width * height * 4))
         return try {
             // (the first call loads the model: it may take a few seconds)
-            wordsOf(Tasks.await(client.process(InputImage.fromBitmap(bmp, 0)), 20, TimeUnit.SECONDS))
+            Tasks.await(client.process(InputImage.fromBitmap(bmp, 0)), 20, TimeUnit.SECONDS)
         } catch (e: Exception) {
             Log.w("MlKitRecognizer", "text recognition failed: $e")
-            emptyList()
+            null
         } finally {
             bmp.recycle()
         }
