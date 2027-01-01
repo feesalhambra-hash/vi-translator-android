@@ -63,13 +63,12 @@ class MorePanel(h: Host) : Panel(h) {
         display.addView(k.switch("تلوين أزرار البلايستيشن", Prefs(h.act).colorPlayStationButtons) {
             Prefs(h.act).colorPlayStationButtons = it
         })
-        val buttonColors = listOf(
-            "cross" to ("×" to "#3b82f6"),
-            "circle" to ("○" to "#ef4444"),
-            "triangle" to ("△" to "#22c55e"),
-            "square" to ("□" to "#ec4899"),
-        )
-        for ((key, (label, defaultValue)) in buttonColors) {
+        listOf(
+            Triple("×", "cross", "#3b82f6"),
+            Triple("○", "circle", "#ef4444"),
+            Triple("△", "triangle", "#22c55e"),
+            Triple("□", "square", "#ec4899"),
+        ).forEach { (label, key, defaultValue) ->
             display.addView(k.field(label, k.colorPick(Prefs(h.act).buttonColor(key, defaultValue)) {
                 Prefs(h.act).setButtonColor(key, it)
             }))
