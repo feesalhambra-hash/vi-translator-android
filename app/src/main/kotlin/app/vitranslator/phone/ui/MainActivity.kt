@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
     /** what to do once the camera's permission is given (asked with [ASK_CAMERA_USB]) */
     var afterCamera: (() -> Unit)? = null
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == ASK_MIC) return
         if (requestCode == ASK_CAMERA_USB) {
