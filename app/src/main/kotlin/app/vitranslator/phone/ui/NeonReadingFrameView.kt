@@ -16,12 +16,12 @@ class NeonReadingFrameView(private val k: Kit) : View(k.ctx) {
         private const val HANDLE_MIN = 0.08f
     }
 
-    var x = 0.05f
-    var y = 0.58f
+    var frameX = 0.05f
+    var frameY = 0.58f
     var w = 0.90f
     var h = 0.32f
 
-    var changed: ((x: Float, y: Float, w: Float, h: Float) -> Unit)? = null
+    var changed: ((frameX: Float, frameY: Float, w: Float, h: Float) -> Unit)? = null
 
     private val frame = RectF()
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -54,7 +54,7 @@ class NeonReadingFrameView(private val k: Kit) : View(k.ctx) {
     }
 
     override fun onDraw(c: Canvas) {
-        frame.set(x * width, y * height, (x + w) * width, (y + h) * height)
+        frame.set(frameX * width, frameY * height, (frameX + w) * width, (frameY + h) * height)
         c.drawRect(frame, glow)
         c.drawRect(frame, border)
 
@@ -108,16 +108,16 @@ class NeonReadingFrameView(private val k: Kit) : View(k.ctx) {
                     else -> return false
                 }
                 if (mode == DragMode.EXPAND) {
-                    if (w >= 0.99f && h >= 0.99f && x <= 0.01f && y <= 0.01f) {
+                    if (w >= 0.99f && h >= 0.99f && frameX <= 0.01f && frameY <= 0.01f) {
                         previousRect?.let { setFractions(it[0], it[1], it[2], it[3]) }
                     } else {
-                        previousRect = floatArrayOf(x, y, w, h)
-                        x = 0f
-                        y = 0f
+                        previousRect = floatArrayOf(frameX, frameY, w, h)
+                        frameX = 0f
+                        frameY = 0f
                         w = 1f
                         h = 1f
                     }
-                    changed?.invoke(x, y, w, h)
+                    changed?.invoke(frameX, frameY, w, h)
                     invalidate()
                     return true
                 }
@@ -131,20 +131,20 @@ class NeonReadingFrameView(private val k: Kit) : View(k.ctx) {
                 downY = e.y
                 when (mode) {
                     DragMode.MOVE -> {
-                        x = (x + dx).coerceIn(0f, 1f - w)
-                        y = (y + dy).coerceIn(0f, 1f - h)
+                        frameX = (frameX + dx).coerceIn(0f, 1f - w)
+                        frameY = (frameY + dy).coerceIn(0f, 1f - h)
                     }
                     DragMode.TOP -> {
-                        val bottom = y + h
-                        y = (y + dy).coerceIn(0f, bottom - HANDLE_MIN)
-                        h = bottom - y
+                        val bottom = frameY + h
+                        frameY = (frameY + dy).coerceIn(0f, bottom - HANDLE_MIN)
+                        h = bottom - frameY
                     }
                     DragMode.BOTTOM -> {
-                        h = (h + dy).coerceIn(HANDLE_MIN, 1f - y)
+                        h = (h + dy).coerceIn(HANDLE_MIN, 1f - frameY)
                     }
                     DragMode.EXPAND -> Unit
                 }
-                changed?.invoke(x, y, w, h)
+                changed?.invoke(frameX, frameY, w, h)
                 invalidate()
                 return true
             }
@@ -154,10 +154,10 @@ class NeonReadingFrameView(private val k: Kit) : View(k.ctx) {
     }
 
     fun setFractions(nx: Float, ny: Float, nw: Float, nh: Float) {
-        x = nx.coerceIn(0f, 1f)
-        y = ny.coerceIn(0f, 1f)
-        w = nw.coerceIn(HANDLE_MIN, 1f - x)
-        h = nh.coerceIn(HANDLE_MIN, 1f - y)
+        frameX = nx.coerceIn(0f, 1f)
+        frameY = ny.coerceIn(0f, 1f)
+        w = nw.coerceIn(HANDLE_MIN, 1f - frameX)
+        h = nh.coerceIn(HANDLE_MIN, 1f - frameY)
         invalidate()
     }
 }
