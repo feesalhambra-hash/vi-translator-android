@@ -8,10 +8,12 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
 import org.json.JSONObject
+import kotlin.math.ceil
 import kotlin.math.max
 
 /**
@@ -25,6 +27,14 @@ import kotlin.math.max
  */
 @SuppressLint("ViewConstructor")
 class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
+    data class TranslationLabel(
+        val text: String,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+    )
+
     var picture: Bitmap? = null
         set(v) {
             field = v
@@ -62,6 +72,16 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
 
     /** draw the translations (off when the core's TV page draws them over this) */
     var drawText = true
+    var translationLabels: List<TranslationLabel> = emptyList()
+        set(v) {
+            field = v
+            invalidate()
+        }
+    var drawTranslationLabels = false
+        set(v) {
+            field = v
+            invalidate()
+        }
     var fps: String? = null
 
     /** an area was moved or resized (by a drag) */
@@ -166,10 +186,55 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
                 }
             }
         }
+        if (drawTranslationLabels && translationLabels.isNotEmpty()) {
+            drawTranslationLabels(c)
+        }
         fps?.let {
             labelPaint.color = k.neon
             c.drawText(it, width - labelPaint.measureText(it) - k.dp(8), k.dp(16).toFloat(), labelPaint)
         }
+    }
+
+    private fun drawTranslationLabels(c: Canvas) {
+        val scale = height / 1080f
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = max(k.dp(14).toFloat(), 30f * scale)
+            typeface = k.font("Tajawal-Bold.ttf")
+        }
+        val horizontalPad = k.dp(8).toFloat()
+        val verticalPad = k.dp(4).toFloat()
+        val corner = k.dp(7).toFloat()
+        val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCC000000.toInt()
+        }
+        c.save()
+        c.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        for (label in translationLabels) {
+            if (label.text.isBlank()) continue
+            val anchor = RectF(
+                label.left * width,
+                label.top * height,
+                label.right * width,
+                label.bottom * height,
+            )
+            val maxTextWidth = (width - 2 * horizontalPad).coerceAtLeast(1f)
+            val textWidth = ceil(paint.measureText(label.text)).toFloat().coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
+            val layout = StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, textWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setTextDirection(if (rtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
+                .build()
+            val boxWidth = minOf(width.toFloat(), max(anchor.width(), textWidth + 2 * horizontalPad))
+            val boxHeight = max(anchor.height(), layout.height + 2 * verticalPad)
+            val left = (anchor.centerX() - boxWidth / 2f).coerceIn(0f, width - boxWidth)
+            val top = (anchor.centerY() - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
+            c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
+            c.save()
+            c.translate(left + horizontalPad, top + (boxHeight - layout.height) / 2f)
+            layout.draw(c)
+            c.restore()
+        }
+        c.restore()
     }
 
     /** The translation in the area's text style, scaled from 1080p to this preview, placed in its region. */

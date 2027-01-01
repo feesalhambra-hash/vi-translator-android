@@ -60,6 +60,13 @@ class Reader(private val core: Core) {
     @Volatile
     var preview: ((Bitmap) -> Unit)? = null
 
+    /** A throttled, small copy for OCR overlays while video is drawn directly to a SurfaceView. */
+    @Volatile
+    var overlayPreview: ((Bitmap) -> Unit)? = null
+
+    @Volatile
+    private var lastOverlayPreviewAt = 0L
+
     /** The stream's options (set by the service before the stream starts). */
     @Volatile
     var options = StreamOptions()
@@ -158,8 +165,21 @@ class Reader(private val core: Core) {
                 val rgba = snap.rgba()
                 last = Triple(rgba, snap.width, snap.height)
                 levels = snap.levels()
-                // (not while the stream draws its video on screen itself: app.vitranslator.phone.ps.VideoOut)
-                if (!livePreview && !app.vitranslator.phone.ps.VideoOut.drawing) preview?.let { show -> if (opts.threaded) previewLater(rgba, snap.width, snap.height, show) else small(rgba, snap.width, snap.height)?.let { shown++; show(it) } }
+                if (!livePreview) {
+                    if (app.vitranslator.phone.ps.VideoOut.drawing) {
+                        val now = SystemClock.elapsedRealtime()
+                        val showOverlay = overlayPreview
+                        if (showOverlay != null && now - lastOverlayPreviewAt >= OVERLAY_PREVIEW_INTERVAL_MS) {
+                            lastOverlayPreviewAt = now
+                            small(rgba, snap.width, snap.height, previewWidth)?.let(showOverlay)
+                        }
+                    } else {
+                        preview?.let { show ->
+                            if (opts.threaded) previewLater(rgba, snap.width, snap.height, show)
+                            else small(rgba, snap.width, snap.height)?.let { shown++; show(it) }
+                        }
+                    }
+                }
                 val wait = core.processFrame(rgba, snap.width, snap.height)
                 lastMs = SystemClock.elapsedRealtime() - start
                 // (a hot phone reads less often: see heatFactor; the stream's read rate, when set, is the most)
@@ -306,13 +326,14 @@ class Reader(private val core: Core) {
         var previewWidth = PREVIEW_WIDTH
 
         /** The frame at most [previewWidth] pixels wide, for the preview. */
-        fun small(rgba: ByteArray, w: Int, h: Int): Bitmap? = try {
+        fun small(rgba: ByteArray, w: Int, h: Int, maxWidth: Int = previewWidth): Bitmap? = try {
             val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             full.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-            val most = previewWidth
-            if (w <= most) full else Bitmap.createScaledBitmap(full, most, most * h / w, true).also { full.recycle() }
+            if (w <= maxWidth) full else Bitmap.createScaledBitmap(full, maxWidth, maxWidth * h / w, true).also { full.recycle() }
         } catch (e: RuntimeException) {
             null
         }
+
+        private const val OVERLAY_PREVIEW_INTERVAL_MS = 650L
     }
 }
