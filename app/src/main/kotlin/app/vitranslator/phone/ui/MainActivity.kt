@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -19,15 +20,26 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.activity.ComponentActivity
 import app.vitranslator.phone.App
 import app.vitranslator.phone.Lang
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
 import app.vitranslator.phone.Updater
 import app.vitranslator.phone.core.CoreListener
+import app.vitranslator.phone.read.Levels
+import app.vitranslator.phone.read.YuvFrame
 import app.vitranslator.phone.run.Live
 import app.vitranslator.phone.run.TranslateService
 import java.util.Locale
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
@@ -36,12 +48,19 @@ import java.util.concurrent.Executors
  * the live translations; More leads to the less-used screens (Game profile, Read areas, Game pages,
  * Snapshot) and the app's own settings.
  */
-class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
+class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
     override lateinit var k: Kit
     override val cfg = Cfg(App.core)
     override val act: Activity get() = this
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newCachedThreadPool()
+    private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var cameraPreviewUseCase: Preview? = null
+    private var cameraAnalysisUseCase: ImageAnalysis? = null
+    private var cameraBoundWithPreview: Boolean? = null
+    private var cameraBinding = false
+    private var cameraGeneration = 0
 
     private lateinit var body: FrameLayout
     private lateinit var savedLabel: TextView
@@ -56,6 +75,111 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(Lang.wrap(base))
+    }
+
+    /** Binds CameraX only while Camera mode is actively translating on this screen. */
+    private fun syncCamera() {
+        val play = panel as? PlayPanel
+        val active = loaded && play != null &&
+            Prefs(this).console == "camera" &&
+            Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING) &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (!active || play == null) {
+            stopCamera()
+            return
+        }
+
+        val withPreview = Prefs(this).preview
+        play.cameraMode(withPreview)
+        if (cameraBoundWithPreview != null && cameraBoundWithPreview != withPreview) stopCamera()
+        if (cameraPreviewUseCase != null || cameraAnalysisUseCase != null || cameraBinding) {
+            setCameraRotation()
+            return
+        }
+        val generation = ++cameraGeneration
+        cameraBinding = true
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            if (generation != cameraGeneration) return@addListener
+            cameraBinding = false
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+                val current = panel as? PlayPanel
+                if (current !== play || Prefs(this).console != "camera" ||
+                    Live.state !in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
+                ) return@addListener
+                val rotation = play.cameraPreview.display?.rotation ?: windowManager.defaultDisplay.rotation
+                val selector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                        ),
+                    )
+                    .build()
+                val preview = if (withPreview) Preview.Builder()
+                    .setResolutionSelector(selector)
+                    .setTargetRotation(rotation)
+                    .build()
+                    .also { it.setSurfaceProvider(play.cameraPreview.surfaceProvider) } else null
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(selector)
+                    .setTargetRotation(rotation)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(cameraExecutor) { image ->
+                    try {
+                        image.image?.let { frame ->
+                            App.reader?.offer(YuvFrame(frame, Levels.none(), image.imageInfo.rotationDegrees))
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("MainActivity", "camera frame", e)
+                    } finally {
+                        image.close()
+                    }
+                }
+                val useCases = listOfNotNull(preview, analysis).toTypedArray()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, *useCases)
+                cameraPreviewUseCase = preview
+                cameraAnalysisUseCase = analysis
+                cameraBoundWithPreview = withPreview
+                play.cameraMode(withPreview)
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "camera startup failed", e)
+                play.cameraMode(false)
+                Live.set(Live.State.FAILED, T("Could not start the camera: {reason}", "reason" to (e.message ?: e.javaClass.simpleName)))
+                TranslateService.stop(this)
+            }
+        }, Executor { command -> main.post(command) })
+    }
+
+    private fun setCameraRotation() {
+        val rotation = (panel as? PlayPanel)?.cameraPreview?.display?.rotation ?: windowManager.defaultDisplay.rotation
+        cameraPreviewUseCase?.targetRotation = rotation
+        cameraAnalysisUseCase?.targetRotation = rotation
+    }
+
+    private fun stopCamera() {
+        cameraGeneration++
+        val wasBinding = cameraBinding
+        cameraBinding = false
+        val hadCamera = cameraPreviewUseCase != null || cameraAnalysisUseCase != null || wasBinding ||
+            (panel as? PlayPanel)?.cameraPreview?.visibility == View.VISIBLE
+        val preview = cameraPreviewUseCase
+        val analysis = cameraAnalysisUseCase
+        if (preview != null || analysis != null) {
+            try {
+                cameraProvider?.unbind(*listOfNotNull(preview, analysis).toTypedArray())
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "camera unbind", e)
+            }
+        }
+        cameraPreviewUseCase = null
+        cameraAnalysisUseCase = null
+        cameraBoundWithPreview = null
+        if (hadCamera) (panel as? PlayPanel)?.cameraMode(false)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -126,10 +250,16 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         }
         if (requestCode != ASK_CAMERA) return
         val camera = permissions.indexOf(Manifest.permission.CAMERA)
-        if (camera < 0 || grantResults.getOrNull(camera) == PackageManager.PERMISSION_GRANTED) {
-            TranslateService.start(this, TranslateService.Source.CARD)
+        if (camera >= 0 && grantResults.getOrNull(camera) == PackageManager.PERMISSION_GRANTED) {
+            val source = if (Prefs(this).console == "camera") TranslateService.Source.CAMERA else TranslateService.Source.CARD
+            TranslateService.start(this, source)
         } else {
-            android.widget.Toast.makeText(this, T("The capture card needs the camera permission: Android lists capture cards as cameras."), android.widget.Toast.LENGTH_LONG).show()
+            val message = if (Prefs(this).console == "camera") {
+                T("Camera mode needs permission to use the phone's camera.")
+            } else {
+                T("The capture card needs the camera permission: Android lists capture cards as cameras.")
+            }
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -368,6 +498,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         super.onConfigurationChanged(newConfig)
         // (the phone turned sideways on Play: the picture full screen, as a video player does)
         if (loaded) (panel as? PlayPanel)?.turned(newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+        setCameraRotation()
     }
 
     override fun onResume() {
@@ -379,6 +510,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
             changed()
             showUpdate()
             wirePreview()
+            syncCamera()
         }
     }
 
@@ -388,11 +520,14 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         main.removeCallbacks(tick)
         App.reader?.preview = null
         App.reader?.overlayPreview = null
+        stopCamera()
         cfg.flush()
         super.onPause()
     }
 
     override fun onDestroy() {
+        stopCamera()
+        cameraExecutor.shutdown()
         panel?.close()
         super.onDestroy()
     }
@@ -416,6 +551,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
             if (loaded) {
                 panel?.tick()
                 if (panel is PlayPanel && App.reader != null && App.reader?.preview == null && Prefs(this@MainActivity).preview) wirePreview()
+                syncCamera()
             }
             main.postDelayed(this, 1000)
         }
@@ -425,8 +561,12 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
     override fun status(): Pair<String, Int> = when (Live.state) {
         Live.State.IDLE -> (coreStatus ?: T("Ready")) to k.muted
         Live.State.STARTING -> T("Starting…") to k.warn
-        // (the card: what's being tried shows on Home's picture)
-        Live.State.CONNECTING -> (if (Prefs(this).console == "card") T("Opening the capture card…") else T("Connecting to the PS5…")) to k.warn
+        // (the capture card or phone camera: what's being tried shows on Home's picture)
+        Live.State.CONNECTING -> when (Prefs(this).console) {
+            "card" -> T("Opening the capture card…")
+            "camera" -> T("Opening the camera…")
+            else -> T("Connecting to the PS5…")
+        } to k.warn
         Live.State.READING -> when {
             Live.cantDisplay -> T("The PS5 is showing something Remote Play can't stream") to k.ok
             Live.xboxHome -> T("Paused while the Xbox shows Home (so the game keeps HDR and Atmos)") to k.warn
@@ -441,6 +581,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         if (Live.state == Live.State.READING) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         panel?.refresh()
+        syncCamera()
     }
 
     override fun askPin(incorrect: Boolean) {
@@ -542,7 +683,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         val MORE_SCREENS = MORE_TITLES.keys
         val SCREENS = setOf("home", "translator", "source", "show", "more") + MORE_SCREENS
 
-        /** the camera permission, asked for when translating from a capture card starts */
+        /** the camera permission, asked for when translating from the phone camera or a capture card starts */
         const val ASK_CAMERA = 3
         const val ASK_MIC = 4
 

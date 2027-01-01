@@ -3,6 +3,7 @@ package app.vitranslator.phone.ui
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
@@ -12,6 +13,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
+import app.vitranslator.phone.Prefs
 import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.max
@@ -27,6 +29,12 @@ import kotlin.math.max
  */
 @SuppressLint("ViewConstructor")
 class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
+    var pillBorderColor: Int = Prefs(k.ctx).pillBorderColor
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     data class TranslationLabel(
         val text: String,
         val left: Float,
@@ -82,6 +90,12 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             field = v
             invalidate()
         }
+    /** Source image ratio, used to place labels within a FIT_CENTER camera preview's letterboxing. */
+    var translationAspectRatio = 0f
+        set(v) {
+            field = v
+            invalidate()
+        }
     var fps: String? = null
 
     /** an area was moved or resized (by a drag) */
@@ -124,6 +138,13 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
     /** a video surface under this view ([app.vitranslator.phone.ps.VideoOut]): see-through while the stream draws there */
     var overVideo = false
 
+    /** A live camera surface under this view: draw only the reading/translation overlays. */
+    var transparent = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     /** told when the video under this view starts or stops showing */
     var videoChanged: ((Boolean) -> Unit)? = null
     private var lastVideo = false
@@ -135,7 +156,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             lastVideo = video
             videoChanged?.let { f -> post { f(video) } }
         }
-        if (!video) {
+        if (!video && !transparent) {
             c.drawColor(k.stage)
             picture?.let { c.drawBitmap(it, null, frame, fill) }
         }
@@ -207,19 +228,31 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             color = 0xCC000000.toInt()
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(0xA8, 0xE0, 0x63)
+            color = pillBorderColor
             style = Paint.Style.STROKE
             strokeWidth = k.dp(1).toFloat()
+        }
+        val drawBorder = Color.alpha(pillBorderColor) != 0
+        val content = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val aspect = translationAspectRatio
+        if (aspect > 0f && width > 0 && height > 0) {
+            if (width.toFloat() / height > aspect) {
+                content.right = height * aspect
+                content.left = (width - content.right) / 2f
+            } else {
+                content.bottom = width / aspect
+                content.top = (height - content.bottom) / 2f
+            }
         }
         c.save()
         c.clipRect(0f, 0f, width.toFloat(), height.toFloat())
         for (label in translationLabels) {
             if (label.text.isBlank()) continue
             val anchor = RectF(
-                label.left * width,
-                label.top * height,
-                label.right * width,
-                label.bottom * height,
+                content.left + label.left * content.width(),
+                content.top + label.top * content.height(),
+                content.left + label.right * content.width(),
+                content.top + label.bottom * content.height(),
             )
             if (anchor.height() <= 0f) continue
             val verticalPad = minOf(maxVerticalPad, anchor.height() * 0.1f)
@@ -248,16 +281,18 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             val left = (anchor.centerX() - boxWidth / 2f).coerceIn(0f, width - boxWidth)
             val top = (anchor.centerY() - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
             c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
-            val borderInset = border.strokeWidth / 2f
-            c.drawRoundRect(
-                left + borderInset,
-                top + borderInset,
-                left + boxWidth - borderInset,
-                top + boxHeight - borderInset,
-                corner,
-                corner,
-                border,
-            )
+            val borderInset = if (drawBorder) border.strokeWidth / 2f else 0f
+            if (drawBorder) {
+                c.drawRoundRect(
+                    left + borderInset,
+                    top + borderInset,
+                    left + boxWidth - borderInset,
+                    top + boxHeight - borderInset,
+                    corner,
+                    corner,
+                    border,
+                )
+            }
             c.save()
             c.translate(left + horizontalPad, top + (boxHeight - layout.height) / 2f)
             layout.draw(c)
