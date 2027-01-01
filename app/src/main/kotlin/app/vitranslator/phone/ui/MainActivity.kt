@@ -36,10 +36,12 @@ import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
 import app.vitranslator.phone.Updater
 import app.vitranslator.phone.core.CoreListener
+import app.vitranslator.phone.read.BitmapFrame
 import app.vitranslator.phone.read.Levels
 import app.vitranslator.phone.read.YuvFrame
 import app.vitranslator.phone.run.Live
 import app.vitranslator.phone.run.TranslateService
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -133,14 +135,33 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(cameraExecutor) { image ->
+                    var bitmap: Bitmap? = null
                     try {
                         image.image?.let { frame ->
-                            App.reader?.offer(YuvFrame(frame, Levels.none(), image.imageInfo.rotationDegrees))
+                            val snapshot = YuvFrame(frame, Levels.none(), image.imageInfo.rotationDegrees).snapshot()
+                            val rgba = snapshot.rgba()
+                            val upright = Bitmap.createBitmap(snapshot.width, snapshot.height, Bitmap.Config.ARGB_8888)
+                            try {
+                                upright.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+                                bitmap = upright
+                            } catch (e: Exception) {
+                                upright.recycle()
+                                throw e
+                            }
                         }
                     } catch (e: Exception) {
                         android.util.Log.w("MainActivity", "camera frame", e)
                     } finally {
                         image.close()
+                    }
+                    bitmap?.let { upright ->
+                        try {
+                            App.reader?.offer(BitmapFrame(upright))
+                        } catch (e: Exception) {
+                            android.util.Log.w("MainActivity", "camera bitmap frame", e)
+                        } finally {
+                            upright.recycle()
+                        }
                     }
                 }
                 val useCases = listOfNotNull(preview, analysis).toTypedArray()
