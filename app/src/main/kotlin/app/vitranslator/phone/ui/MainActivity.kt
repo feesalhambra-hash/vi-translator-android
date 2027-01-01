@@ -21,6 +21,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -28,6 +29,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn
 import app.vitranslator.phone.App
 import app.vitranslator.phone.Lang
 import app.vitranslator.phone.Prefs
@@ -78,6 +80,7 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
     }
 
     /** Binds CameraX only while Camera mode is actively translating on this screen. */
+    @OptIn(ExperimentalGetImage::class)
     private fun syncCamera() {
         val play = panel as? PlayPanel
         val active = loaded && play != null &&
