@@ -45,6 +45,9 @@ class PlayPanel(h: Host) : Panel(h) {
     private val preview = PreviewView(k, cfg)
     val cameraPreview = androidx.camera.view.PreviewView(h.act).apply {
         scaleType = androidx.camera.view.PreviewView.ScaleType.FIT_CENTER
+        // A SurfaceView can cover sibling overlays despite their view order. TextureView keeps
+        // the translation pills and the Neon frame composited above the live camera preview.
+        implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
         visibility = View.GONE
     }
     private val readingFrame = NeonReadingFrameView(k)
@@ -350,14 +353,19 @@ class PlayPanel(h: Host) : Panel(h) {
     /** Send only the neon frame's rectangle to the OCR/translation core. */
     private fun syncReadingFrame(x: Float, y: Float, w: Float, height: Float) {
         val enabled = Prefs(h.act).readingFrameEnabled
+        val validRegion = enabled &&
+            x.isFinite() && y.isFinite() && w.isFinite() && height.isFinite() &&
+            x >= 0f && y >= 0f && w > 0f && height > 0f &&
+            x + w <= 1f && y + height <= 1f &&
+            w * 640f >= 8f && height * 360f >= 8f
         val area = JSONObject()
             .put("id", "reading_frame")
             .put("name", "Reading frame")
             .put("enabled", true)
-            .put("x", (if (enabled) x else 0f).toDouble())
-            .put("y", (if (enabled) y else 0f).toDouble())
-            .put("w", (if (enabled) w else 1f).toDouble())
-            .put("h", (if (enabled) height else 1f).toDouble())
+            .put("x", (if (validRegion) x else 0f).toDouble())
+            .put("y", (if (validRegion) y else 0f).toDouble())
+            .put("w", (if (validRegion) w else 1f).toDouble())
+            .put("h", (if (validRegion) height else 1f).toDouble())
             .put("placement", "over")
             .put("font_scale", 1.0)
             .put("font_family", "")

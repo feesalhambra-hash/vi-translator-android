@@ -363,20 +363,36 @@ class StubCore(context: Context, private val recognizer: Recognizer) : Core {
 
         /** The area's rectangle in pixels (left, top, right, bottom), inside the frame. */
         fun boundsOf(a: Area, w: Int, h: Int): IntArray {
-            val l = (a.left * w).toInt().coerceIn(0, w - 1)
-            val t = (a.top * h).toInt().coerceIn(0, h - 1)
-            val r = (a.right * w).toInt().coerceIn(l + 1, w)
-            val b = (a.bottom * h).toInt().coerceIn(t + 1, h)
+            if (w <= 0 || h <= 0) return intArrayOf(0, 0, 0, 0)
+            val valid = a.left.isFinite() && a.top.isFinite() && a.right.isFinite() && a.bottom.isFinite() &&
+                a.left >= 0f && a.top >= 0f && a.right <= 1f && a.bottom <= 1f &&
+                a.right > a.left && a.bottom > a.top
+            if (!valid) return intArrayOf(0, 0, w, h)
+            val l = (a.left * w).toInt().coerceIn(0, w)
+            val t = (a.top * h).toInt().coerceIn(0, h)
+            val r = (a.right * w).toInt().coerceIn(0, w)
+            val b = (a.bottom * h).toInt().coerceIn(0, h)
+            if (r - l < 8 || b - t < 8) return intArrayOf(0, 0, w, h)
             return intArrayOf(l, t, r, b)
         }
 
         /** A part of an RGBA picture, made grey (as the core gives its recognizer). */
         fun crop(rgba: ByteArray, width: Int, l: Int, t: Int, r: Int, b: Int): ByteArray {
-            val out = ByteArray((r - l) * (b - t) * 4)
+            if (width <= 0 || width.toLong() * 4 > Int.MAX_VALUE || rgba.size.toLong() % (width.toLong() * 4) != 0L) {
+                return ByteArray(0)
+            }
+            val height = rgba.size / (width * 4)
+            if (height <= 0) return ByteArray(0)
+            val valid = l >= 0 && t >= 0 && r <= width && b <= height && r - l >= 8 && b - t >= 8
+            val left = if (valid) l else 0
+            val top = if (valid) t else 0
+            val right = if (valid) r else width
+            val bottom = if (valid) b else height
+            val out = ByteArray((right - left) * (bottom - top) * 4)
             var o = 0
-            for (y in t until b) {
-                var i = (y * width + l) * 4
-                for (x in l until r) {
+            for (y in top until bottom) {
+                var i = (y * width + left) * 4
+                for (x in left until right) {
                     val g = ((rgba[i].toInt() and 255) * 77 + (rgba[i + 1].toInt() and 255) * 150 + (rgba[i + 2].toInt() and 255) * 29) shr 8
                     out[o] = g.toByte()
                     out[o + 1] = g.toByte()
