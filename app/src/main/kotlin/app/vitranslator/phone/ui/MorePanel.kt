@@ -69,8 +69,8 @@ class MorePanel(h: Host) : Panel(h) {
             "triangle" to ("△" to "#22c55e"),
             "square" to ("□" to "#ec4899"),
         )
-        for ((key, (label, default)) in buttonColors) {
-            display.addView(k.field(label, k.colorPick(Prefs(h.act).buttonColor(key, default)) {
+        for ((key, (label, defaultValue)) in buttonColors) {
+            display.addView(k.field(label, k.colorPick(Prefs(h.act).buttonColor(key, defaultValue)) {
                 Prefs(h.act).setButtonColor(key, it)
             }))
         }
