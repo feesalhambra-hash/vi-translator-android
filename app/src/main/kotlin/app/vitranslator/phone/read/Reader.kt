@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
  * too early, is skipped at once, so the stream never waits for the reading.
  */
 class Reader(private val core: Core) {
+    private val frameDifference = FrameDifference()
     /** The system's power service, for its thermal status (set by the service that reads). */
     @Volatile
     var power: android.os.PowerManager? = null
@@ -83,6 +84,10 @@ class Reader(private val core: Core) {
     @Volatile
     var livePreview = false
 
+    /** The camera's own PreviewView draws live video; only its OCR-aligned overlay thumbnails are needed here. */
+    @Volatile
+    var externalPreview = false
+
     /**
      * the live preview's own thread, and when it last took a frame. It runs below the reading's
      * priority: a 1080p JPEG decoded up to 30 times a second competes with the reading (its own
@@ -125,10 +130,23 @@ class Reader(private val core: Core) {
      * returns, so the producer can let the frame go either way.
      */
     fun offer(frame: Frame): Boolean {
+        offered++
+        val samples = try {
+            frame.fastSamples()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "frame difference sample failed", e)
+            null
+        }
+        if (samples != null && frameDifference.isUnchanged(samples)) return false
         if (!reserve()) return false
         if (options.threaded) {
             // (the producer's copy may come later, from another thread: Frame.snapshotLater)
-            frame.snapshotLater { snap -> if (snap == null) cancel() else deliver(snap) }
+            frame.snapshotLater { snap ->
+                if (snap == null) cancel() else {
+                    samples?.let(frameDifference::remember)
+                    deliver(snap)
+                }
+            }
             return true
         }
         val snap = try {
@@ -138,13 +156,13 @@ class Reader(private val core: Core) {
             cancel()
             return false
         }
+        samples?.let(frameDifference::remember)
         deliver(snap)
         return true
     }
 
     /** A frame is there (on the producer's thread): true when the reader takes it, and then exactly one [deliver] or [cancel] follows. */
     private fun reserve(): Boolean {
-        offered++
         val now = SystemClock.elapsedRealtime()
         if (now < nextAt) return false
         return busy.compareAndSet(false, true)
@@ -173,6 +191,13 @@ class Reader(private val core: Core) {
                             lastOverlayPreviewAt = now
                             small(rgba, snap.width, snap.height, previewWidth)?.let(showOverlay)
                         }
+                    } else if (externalPreview) {
+                        val now = SystemClock.elapsedRealtime()
+                        val showOverlay = overlayPreview
+                        if (showOverlay != null && now - lastOverlayPreviewAt >= OVERLAY_PREVIEW_INTERVAL_MS) {
+                            lastOverlayPreviewAt = now
+                            small(rgba, snap.width, snap.height, previewWidth)?.let(showOverlay)
+                        }
                     } else {
                         preview?.let { show ->
                             if (opts.threaded) previewLater(rgba, snap.width, snap.height, show)
@@ -180,7 +205,8 @@ class Reader(private val core: Core) {
                         }
                     }
                 }
-                val wait = core.processFrame(rgba, snap.width, snap.height)
+                val ocr = forOcr(rgba, snap.width, snap.height)
+                val wait = core.processFrame(ocr.rgba, ocr.width, ocr.height)
                 lastMs = SystemClock.elapsedRealtime() - start
                 // (a hot phone reads less often: see heatFactor; the stream's read rate, when set, is the most)
                 nextAt = start + maxOf((wait.coerceIn(0, 2000) * heatFactor()).coerceAtMost(4000), opts.readIntervalMs)
@@ -277,6 +303,7 @@ class Reader(private val core: Core) {
 
     /** The picture stopped (the stream ended). */
     fun noPicture() {
+        frameDifference.reset()
         worker.execute {
             try {
                 core.noPicture()
@@ -295,6 +322,23 @@ class Reader(private val core: Core) {
 
     companion object {
         private const val TAG = "Reader"
+        private const val OCR_MAX_WIDTH = 960
+
+        private data class OcrFrame(val rgba: ByteArray, val width: Int, val height: Int)
+
+        private fun forOcr(rgba: ByteArray, width: Int, height: Int): OcrFrame {
+            if (width <= OCR_MAX_WIDTH) return OcrFrame(rgba, width, height)
+            val scaledWidth = OCR_MAX_WIDTH
+            val scaledHeight = maxOf(1, height.toLong().times(scaledWidth).div(width).toInt())
+            val source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+            }
+            val scaled = Bitmap.createScaledBitmap(source, scaledWidth, scaledHeight, true)
+            if (scaled !== source) source.recycle()
+            val bytes = ByteBuffer.allocate(scaled.byteCount).also(scaled::copyPixelsToBuffer).array()
+            scaled.recycle()
+            return OcrFrame(bytes, scaledWidth, scaledHeight)
+        }
 
         /** [r] at the display's thread priority (a stream's threads: as the system's own video players). */
         fun urgent(r: Runnable) = Runnable {

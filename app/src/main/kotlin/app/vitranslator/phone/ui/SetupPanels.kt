@@ -32,18 +32,20 @@ class SourcePanel(h: Host) : Panel(h) {
         view.removeAllViews()
         val prefs = Prefs(h.act)
         add(k.pageTitle(T("Source"), T("Where the app reads the game's picture from")))
-        // (the consoles as three tiles; what the chosen one does under them)
+        // (the picture sources; what the chosen one does under them)
         add(LinearLayout(h.act).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = false
             addView(consoleTile("ps5", R.drawable.ic_profile, "PlayStation 5", prefs.console == "ps5"), LinearLayout.LayoutParams(0, -1, 1f))
             addView(consoleTile("xbox", R.drawable.ic_source, "Xbox", prefs.console == "xbox"), LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(10) })
             addView(consoleTile("card", R.drawable.ic_camera, T("Capture card"), prefs.console == "card"), LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(10) })
+            addView(consoleTile("camera", R.drawable.ic_camera, "Camera (الكاميرا)", prefs.console == "camera"), LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(10) })
         })
         val about = when (prefs.console) {
             "ps5" -> T("PS Remote Play: the phone streams the PS5's picture to read it (no sound). Works with the phone's screen off.")
             "xbox" -> if (prefs.xboxWebPlayer) T("Microsoft's Remote Play player, in the app. Keep the phone's screen on while playing.") else T("Xbox Remote Play: the phone streams the Xbox's picture to read it (no sound). Works with the phone's screen off.")
             "card" -> T("Any console: its HDMI goes into a USB capture card plugged into the phone. Works with the phone's screen off.")
+            "camera" -> T("Point your phone at any TV or monitor to translate its on-screen text live.")
             else -> T("The phone reads the game from your console over the home network; the TV keeps showing the console as usual. Only the translations go to the TV.")
         }
         add(k.muted(about, small = true).apply { setPadding(k.dp(4), k.dp(12), k.dp(4), 0) })

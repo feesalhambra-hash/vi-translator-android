@@ -30,17 +30,23 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Home: the picture with the read areas and their translations, what is happening (ready or
  * translating, the picture source, the translator, the read areas), one big Start / Stop (the phone's
- * own step: it connects to the console), the Overlays and Live translations switches, where the
+ * own step: it opens the selected picture source), the Overlays and Live translations switches, where the
  * translations show, and the live translations.
  */
 class PlayPanel(h: Host) : Panel(h) {
     private val start: TextView
     private val startNote: TextView
     private val preview = PreviewView(k, cfg)
+    val cameraPreview = androidx.camera.view.PreviewView(h.act).apply {
+        scaleType = androidx.camera.view.PreviewView.ScaleType.FIT_CENTER
+        visibility = View.GONE
+    }
     private val readingFrame = NeonReadingFrameView(k)
     private var frameToggle: View? = null
     private val stageMsg: LinearLayout
@@ -92,6 +98,9 @@ class PlayPanel(h: Host) : Panel(h) {
     @Volatile private var overlayWords: List<Word> = emptyList()
     @Volatile private var overlayImageWidth = 0
     @Volatile private var overlayImageHeight = 0
+    private data class OverlayOcrFrame(val bitmap: Bitmap, val recycle: Boolean, val generation: Long)
+    private val pendingOverlayOcr = AtomicReference<OverlayOcrFrame?>()
+    private val overlayOcrRunning = AtomicBoolean(false)
 
     /** lines older than this were cleared from the list (clear) */
     private var clearedAt = 0L
@@ -189,6 +198,7 @@ class PlayPanel(h: Host) : Panel(h) {
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             // (the stream's video, under the preview: drawn there by the stream itself, every frame)
             addView(video, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
+            addView(cameraPreview, FrameLayout.LayoutParams(-1, -1))
             addView(preview, FrameLayout.LayoutParams(-1, -2))
             addView(readingFrame, FrameLayout.LayoutParams(-1, -2))
             addView(stageMsg, FrameLayout.LayoutParams(-1, -1))
@@ -239,6 +249,9 @@ class PlayPanel(h: Host) : Panel(h) {
             addView(frame, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(12) })
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(18) }
         })
+        add(pillBorderSelector().apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
+        })
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
 
         // ---- live translations
@@ -281,6 +294,56 @@ class PlayPanel(h: Host) : Panel(h) {
             setPadding(k.dp(14), k.dp(14), k.dp(14), k.dp(14))
             isClickable = true
             setOnClickListener { sw.performClick() }
+        }
+    }
+
+    private fun pillBorderSelector(): View {
+        val prefs = Prefs(h.act)
+        val options = listOf(
+            "None/Transparent (بدون إطار)" to Color.TRANSPARENT,
+            "Cyan-Blue (#38BDF8)" to Color.rgb(0x38, 0xBD, 0xF8),
+            "Neon-Green (#A8E063)" to Color.rgb(0xA8, 0xE0, 0x63),
+            "Gold (#FACC15)" to Color.rgb(0xFA, 0xCC, 0x15),
+            "Translucent White (#66FFFFFF)" to 0x66FFFFFF,
+        )
+        val chips = ArrayList<Pair<View, Int>>()
+        val strip = LinearLayout(h.act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for ((label, color) in options) {
+                val selected = prefs.pillBorderColor == color
+                val swatch = View(h.act).apply {
+                    background = k.round(color, 999, k.line)
+                    layoutParams = LinearLayout.LayoutParams(k.dp(12), k.dp(12))
+                }
+                val chip = k.row(swatch, k.text(label, k.base - 2f, k.text, k.bold), gap = 7).apply {
+                    minimumHeight = k.dp(38)
+                    setPadding(k.dp(12), k.dp(7), k.dp(12), k.dp(7))
+                    background = k.round(k.panel2, 999, if (selected) k.accentUi else k.line, if (selected) 2 else 1)
+                    contentDescription = label
+                    isClickable = true
+                }
+                chips.add(chip to color)
+                chip.setOnClickListener {
+                    prefs.pillBorderColor = color
+                    preview.pillBorderColor = color
+                    full?.pillBorderColor = color
+                    for ((option, optionColor) in chips) {
+                        val on = optionColor == color
+                        option.background = k.round(k.panel2, 999, if (on) k.accentUi else k.line, if (on) 2 else 1)
+                    }
+                }
+                addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = k.dp(8) })
+            }
+        }
+        return k.column(
+            k.text(T("Pill Border Color (إطار البطاقات)"), k.base, k.text, k.bold),
+            android.widget.HorizontalScrollView(h.act).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(strip)
+            },
+        ).apply {
+            background = k.round(k.panel, 16, k.line)
+            setPadding(k.dp(12), k.dp(10), k.dp(12), k.dp(10))
         }
     }
 
@@ -344,12 +407,14 @@ class PlayPanel(h: Host) : Panel(h) {
         val overlaysOnPhone = cfg.bool("device_overlays", true)
         preview.drawText = false
         preview.drawTranslationLabels = overlaysOnPhone
+        preview.pillBorderColor = Prefs(h.act).pillBorderColor
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
+        val camera = Prefs(h.act).console == "camera"
         // (stopped: the picture goes — the stream's video surface kept its last frame on screen, frozen; hidden, its
         // surface goes with it, and a new one comes when it's shown again for the next stream)
         if (running != wasRunning) {
             wasRunning = running
-            video.visibility = if (running) View.VISIBLE else View.INVISIBLE
+            video.visibility = if (running && !camera) View.VISIBLE else View.INVISIBLE
             if (!running) {
                 preview.picture = null
                 preview.translationLabels = emptyList()
@@ -358,6 +423,9 @@ class PlayPanel(h: Host) : Panel(h) {
                 stageMessage()
             }
         }
+        cameraPreview.visibility = if (camera && running && Prefs(h.act).preview) View.VISIBLE else View.GONE
+        preview.transparent = camera && running && Prefs(h.act).preview
+        preview.overVideo = !camera
         fullState()
         start.text = if (running) T("Stop") else T("Start translating")
         start.background = if (running) k.round(k.panel2, 999, k.muted, 1.5) else k.sunset(999)
@@ -380,6 +448,7 @@ class PlayPanel(h: Host) : Panel(h) {
             console == "xbox" -> T("Keep VI Translator open while playing (with an Xbox the screen can be off).")
             console == "ps5" -> T("Keep VI Translator open while playing (with a PS5 the screen can be off).")
             console == "card" -> T("Keep the capture card plugged into the phone while playing (the screen can be off).")
+            console == "camera" -> T("Point your phone at any TV or monitor to translate its on-screen text live.")
             else -> T("Choose your console in Source first.")
         }
         val rtl = langs.firstOrNull { it.code == cfg.str("target_lang", "ar") }?.rtl ?: true
@@ -407,7 +476,7 @@ class PlayPanel(h: Host) : Panel(h) {
                 }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = k.dp(8) } })
                 stageMsg.setBackgroundColor(k.stage)
             }
-            preview.picture == null && !VideoOut.drawing -> {
+            preview.picture == null && !VideoOut.drawing && !(Prefs(h.act).console == "camera" && Live.state == Live.State.READING && Prefs(h.act).preview) -> {
                 stageMsg.addView(k.text(T("No picture yet"), k.base + 1f, Color.WHITE, k.bold).apply { gravity = Gravity.CENTER })
                 val detail = Live.detail
                 val msg = when {
@@ -447,6 +516,13 @@ class PlayPanel(h: Host) : Panel(h) {
         recognizeOverlay(b, recycleBitmap = true)
     }
 
+    fun cameraMode(active: Boolean) {
+        cameraPreview.visibility = if (active) View.VISIBLE else View.GONE
+        preview.transparent = active
+        preview.overVideo = !active
+        stageMessage()
+    }
+
     /** The full screen's state pill (what is happening) and its read rate, while it is open. */
     private fun fullState() {
         val t = fullStatus ?: return
@@ -484,6 +560,7 @@ class PlayPanel(h: Host) : Panel(h) {
             "ps5" -> if (ps != null) "PlayStation 5 · ${ps.nickname.ifEmpty { ps.host }}" else T("PlayStation 5 (not linked yet)")
             "xbox" -> "Xbox"
             "card" -> T("Capture card")
+            "camera" -> "Camera (الكاميرا)"
             else -> T("Not chosen yet")
         }
         val sourceNote = when {
@@ -643,46 +720,80 @@ class PlayPanel(h: Host) : Panel(h) {
     override fun close() {
         fullDialog?.dismiss()
         App.reader?.overlayPreview = null
+        overlayOcrGeneration++
+        pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
         overlayOcr.shutdownNow()
     }
 
     private fun recognizeOverlay(bitmap: Bitmap, recycleBitmap: Boolean = false) {
         if (!cfg.bool("device_overlays", true) || App.core.lines(40).none { it.translated.isNotBlank() }) {
-            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            overlayOcrGeneration++
+            pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
+            releaseOverlayOcrFrame(OverlayOcrFrame(bitmap, recycleBitmap, 0L))
             return
         }
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - overlayOcrAt < OVERLAY_OCR_INTERVAL_MS) {
-            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            releaseOverlayOcrFrame(OverlayOcrFrame(bitmap, recycleBitmap, 0L))
             return
         }
         overlayOcrAt = now
         val generation = ++overlayOcrGeneration
+        pendingOverlayOcr.getAndSet(OverlayOcrFrame(bitmap, recycleBitmap, generation))
+            ?.let(::releaseOverlayOcrFrame)
+        scheduleOverlayOcr()
+    }
+
+    private fun scheduleOverlayOcr() {
+        if (!overlayOcrRunning.compareAndSet(false, true)) return
         try {
             overlayOcr.execute {
                 try {
-                    val width = bitmap.width
-                    val height = bitmap.height
-                    val bytes = ByteArray(width * height * 4)
-                    bitmap.copyPixelsToBuffer(ByteBuffer.wrap(bytes))
-                    val words = App.recognizer.recognize(bytes, width, height)
-                    h.ui {
-                        if (generation != overlayOcrGeneration) return@ui
-                        overlayWords = words
-                        overlayImageWidth = width
-                        overlayImageHeight = height
-                        refreshTranslationLabels()
+                    while (true) {
+                        val frame = pendingOverlayOcr.getAndSet(null) ?: break
+                        recognizeOverlayFrame(frame)
                     }
-                } catch (e: Exception) {
-                    android.util.Log.w("PlayPanel", "preview overlay OCR failed", e)
                 } finally {
-                    if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+                    overlayOcrRunning.set(false)
+                    if (pendingOverlayOcr.get() != null) scheduleOverlayOcr()
                 }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
-            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            overlayOcrRunning.set(false)
+            pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
             android.util.Log.w("PlayPanel", "preview overlay OCR executor is closed", e)
         }
+    }
+
+    private fun recognizeOverlayFrame(frame: OverlayOcrFrame) {
+        val source = frame.bitmap
+        var scaled: Bitmap? = null
+        try {
+            val width = minOf(source.width, OVERLAY_OCR_MAX_WIDTH)
+            val height = if (width == source.width) source.height else maxOf(1L, source.height.toLong() * width / source.width).toInt()
+            val image = if (width == source.width) source else {
+                Bitmap.createScaledBitmap(source, width, height, true).also { scaled = it }
+            }
+            val bytes = ByteArray(width * height * 4)
+            image.copyPixelsToBuffer(ByteBuffer.wrap(bytes))
+            val words = App.recognizer.recognize(bytes, width, height)
+            h.ui {
+                if (frame.generation != overlayOcrGeneration) return@ui
+                overlayWords = words
+                overlayImageWidth = width
+                overlayImageHeight = height
+                refreshTranslationLabels()
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("PlayPanel", "preview overlay OCR failed", e)
+        } finally {
+            scaled?.takeIf { !it.isRecycled }?.recycle()
+            releaseOverlayOcrFrame(frame)
+        }
+    }
+
+    private fun releaseOverlayOcrFrame(frame: OverlayOcrFrame) {
+        if (frame.recycle && !frame.bitmap.isRecycled) frame.bitmap.recycle()
     }
 
     private fun refreshTranslationLabels(useCacheFallback: Boolean = true) {
@@ -696,6 +807,9 @@ class PlayPanel(h: Host) : Panel(h) {
         }
         val imageWidth = overlayImageWidth
         val imageHeight = overlayImageHeight
+        val aspect = if (imageWidth > 0 && imageHeight > 0) imageWidth.toFloat() / imageHeight else 0f
+        preview.translationAspectRatio = aspect
+        full?.translationAspectRatio = aspect
         val labels = if (imageWidth <= 0 || imageHeight <= 0) emptyList() else {
             val active = App.core.lines(40)
                 .groupBy { it.areaId }
@@ -770,6 +884,7 @@ class PlayPanel(h: Host) : Panel(h) {
 
     private companion object {
         const val OVERLAY_OCR_INTERVAL_MS = 650L
+        const val OVERLAY_OCR_MAX_WIDTH = 960
     }
 
     // ---- start / stop (the phone connects to the console; the desktop reads a window)
@@ -795,6 +910,13 @@ class PlayPanel(h: Host) : Panel(h) {
                 else {
                     if (android.Manifest.permission.RECORD_AUDIO in ask) Prefs(h.act).cardSoundAsked = true
                     h.act.requestPermissions(ask.toTypedArray(), MainActivity.ASK_CAMERA)
+                }
+            }
+            "camera" -> {
+                if (h.act.checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    TranslateService.start(h.act, TranslateService.Source.CAMERA)
+                } else {
+                    h.act.requestPermissions(arrayOf(android.Manifest.permission.CAMERA), MainActivity.ASK_CAMERA)
                 }
             }
             else -> h.go("source")
@@ -848,6 +970,11 @@ class PlayPanel(h: Host) : Panel(h) {
         if (fullDialog != null) return
         val d = Dialog(h.act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val cameraFullscreen = Prefs(h.act).console == "camera" && cameraPreview.visibility == View.VISIBLE
+        val cameraParent = if (cameraFullscreen) cameraPreview.parent as? ViewGroup else null
+        val cameraIndex = cameraParent?.indexOfChild(cameraPreview) ?: -1
+        val cameraLayout = cameraPreview.layoutParams
+        if (cameraParent != null) cameraParent.removeView(cameraPreview)
         // The labels and their OCR positions follow the game picture into full screen.
         val big = PreviewView(k, cfg).apply {
             picture = preview.picture
@@ -856,7 +983,9 @@ class PlayPanel(h: Host) : Panel(h) {
             drawText = false
             translationLabels = preview.translationLabels
             drawTranslationLabels = preview.drawTranslationLabels
+            translationAspectRatio = preview.translationAspectRatio
             overVideo = true
+            transparent = cameraFullscreen
         }
         val framePrefs = Prefs(h.act)
         val bigFrame = NeonReadingFrameView(k).apply {
@@ -877,7 +1006,9 @@ class PlayPanel(h: Host) : Panel(h) {
             }
         }
         // (the stream's video full screen, under the picture: see the Play tab's)
-        val bigVideo = android.view.SurfaceView(h.act)
+        val bigVideo = android.view.SurfaceView(h.act).apply {
+            if (cameraFullscreen) visibility = View.GONE
+        }
         showVideo(bigVideo) { true }
         // (the controls over the picture: close and snapshot at one end, the state at the other; a tap on the
         // picture hides or shows them, and they hide by themselves after a few seconds)
@@ -948,6 +1079,7 @@ class PlayPanel(h: Host) : Panel(h) {
             }
         }.apply {
             setBackgroundColor(Color.BLACK)
+            if (cameraFullscreen) addView(cameraPreview, FrameLayout.LayoutParams(-1, -1))
             addView(bigVideo, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
             addView(big, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             addView(bigFrame, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -999,6 +1131,10 @@ class PlayPanel(h: Host) : Panel(h) {
             fullDialog = null
             fullByTurning = false
             Reader.previewWidth = Reader.PREVIEW_WIDTH
+            if (cameraFullscreen) {
+                (cameraPreview.parent as? ViewGroup)?.removeView(cameraPreview)
+                cameraParent?.addView(cameraPreview, cameraIndex.coerceIn(0, cameraParent.childCount), cameraLayout)
+            }
             // (the video back on the Play tab's preview)
             video.holder.surface?.takeIf { it.isValid }?.let { VideoOut.set(it) }
             if (!byTurning) h.act.requestedOrientation = before

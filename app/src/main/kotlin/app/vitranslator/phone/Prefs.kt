@@ -6,7 +6,7 @@ import android.content.Context
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
-    /** "ps5" or "xbox" ("" until chosen) */
+    /** "ps5", "xbox", "card" or "camera" ("" until chosen) */
     var console: String
         get() = p.getString("console", "") ?: ""
         set(v) = p.edit().putString("console", v).apply()
@@ -71,6 +71,11 @@ class Prefs(ctx: Context) {
     fun setButtonColor(button: String, color: String) {
         p.edit().putString("button_color_$button", color).apply()
     }
+
+    /** The border around live translation pills; neon green preserves the original appearance. */
+    var pillBorderColor: Int
+        get() = p.getInt("pill_border_color", 0xFFA8E063.toInt())
+        set(v) = p.edit().putInt("pill_border_color", v).apply()
 
     /** the screen last left: one of the bottom bar's (home, translator, source, show, more) or More's (profile, areas, pages, snapshot) */
     var lastScreen: String

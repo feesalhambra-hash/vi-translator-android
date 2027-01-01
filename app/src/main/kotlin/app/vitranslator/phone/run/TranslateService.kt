@@ -28,8 +28,8 @@ import app.vitranslator.phone.App
 import app.vitranslator.phone.Lang
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
-import app.vitranslator.phone.read.BitmapFrame
 import app.vitranslator.phone.read.Reader
+import app.vitranslator.phone.read.RgbaFrame
 import app.vitranslator.phone.ps.Ps5
 import app.vitranslator.phone.ps.PsStream
 import app.vitranslator.phone.ps.chiaki.Chiaki
@@ -45,12 +45,12 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Translating: keeps the phone at it while its screen is off (PS5, Xbox) or on another app: the core's
- * TV page served on the home network, the reading of the game, and the PS5 or Xbox stream. A notification
- * says so, with Stop.
+ * Translating: keeps the phone at it while its screen is off (PS5, Xbox, capture card) or on another
+ * app: the core's TV page served on the home network, the reading, and the selected picture stream.
+ * A notification says so, with Stop.
  */
 class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
-    enum class Source { PS5, XBOX, CARD }
+    enum class Source { PS5, XBOX, CARD, CAMERA }
 
     private val main = Handler(Looper.getMainLooper())
     private var wake: PowerManager.WakeLock? = null
@@ -100,12 +100,20 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
             }
         }
         val s = Source.valueOf(intent?.getStringExtra(EXTRA_SOURCE) ?: Source.PS5.name)
-        foreground(false, camera = s == Source.CARD)
+        foreground(
+            false,
+            camera = s == Source.CARD || s == Source.CAMERA,
+            microphone = s == Source.CARD && Prefs(this).cardSound && app.vitranslator.phone.card.CardAudio.allowed(this),
+        )
         if (source == null) begin(s)
         return START_NOT_STICKY
     }
 
-    private fun foreground(projecting: Boolean, camera: Boolean = source == Source.CARD) {
+    private fun foreground(
+        projecting: Boolean,
+        camera: Boolean = source == Source.CARD || source == Source.CAMERA,
+        microphone: Boolean = false,
+    ) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.notify_channel), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -122,10 +130,10 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
         if (Build.VERSION.SDK_INT >= 29) {
             var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             if (projecting) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            // (the capture card is a camera: reading it with the screen off needs this type)
+            // (camera input needs this type while the foreground service reads frames)
             if (camera && Build.VERSION.SDK_INT >= 30) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             // (and its sound, read as a microphone: only with the permission, else Android refuses the type)
-            if (camera && Build.VERSION.SDK_INT >= 30 && Prefs(this).cardSound && app.vitranslator.phone.card.CardAudio.allowed(this)) {
+            if (microphone && Build.VERSION.SDK_INT >= 30) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
             startForeground(NOTIFICATION, n, type)
@@ -173,12 +181,14 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
             val reader = Reader(core)
             reader.power = getSystemService(PowerManager::class.java)
             reader.options = streamOptions
+            reader.externalPreview = s == Source.CAMERA
             App.reader = reader
             main.post {
                 if (source == null) return@post
                 when (s) {
                     Source.PS5 -> startPs()
                     Source.CARD -> startCard(prefs)
+                    Source.CAMERA -> Live.set(Live.State.READING, null)
                     // (Microsoft's web player gives the frames itself, XboxActivity; else the app's own stream)
                     Source.XBOX -> if (prefs.xboxWebPlayer) Live.set(Live.State.READING, null) else startXbox(prefs)
                 }
@@ -376,21 +386,13 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
             }
         }, handler)
         val ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        var bmp: android.graphics.Bitmap? = null
         ir.setOnImageAvailableListener({ r ->
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val reader = App.reader ?: return@setOnImageAvailableListener
-                val plane = img.planes[0]
-                val rowPx = plane.rowStride / plane.pixelStride
-                val b = bmp?.takeIf { it.width == rowPx && it.height == img.height }
-                    ?: android.graphics.Bitmap.createBitmap(rowPx, img.height, android.graphics.Bitmap.Config.ARGB_8888).also { bmp = it }
-                b.copyPixelsFromBuffer(plane.buffer)
                 val r2 = Rect(rect).apply { intersect(0, 0, img.width, img.height) }
                 if (!r2.isEmpty) {
-                    val player = android.graphics.Bitmap.createBitmap(b, r2.left, r2.top, r2.width(), r2.height())
-                    reader.offer(BitmapFrame(player))
-                    player.recycle()
+                    reader.offer(RgbaFrame(img, r2))
                 }
             } finally {
                 img.close()
