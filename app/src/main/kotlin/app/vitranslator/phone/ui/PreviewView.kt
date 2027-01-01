@@ -13,6 +13,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
+import app.vitranslator.phone.PillBorder
 import app.vitranslator.phone.Prefs
 import org.json.JSONObject
 import kotlin.math.ceil
@@ -29,7 +30,8 @@ import kotlin.math.max
  */
 @SuppressLint("ViewConstructor")
 class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
-    var pillBorderColor: Int = Prefs(k.ctx).pillBorderColor
+    /** the border around the translation pills, as the user chose it (nothing when it's off) */
+    var pillBorderColor: Int = Prefs(k.ctx).pillBorder
         set(v) {
             field = v
             invalidate()
@@ -97,6 +99,12 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             invalidate()
         }
     var translationFillCenter = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+    /** The labels' fractions are of the whole view: a stream's video, stretched to fill it. */
+    var translationStretch = false
         set(v) {
             field = v
             invalidate()
@@ -230,7 +238,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val maxVerticalPad = k.dp(4).toFloat()
         val corner = k.dp(7).toFloat()
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xD9000000.toInt()
+            color = PillBorder.BACKGROUND
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pillBorderColor
@@ -240,7 +248,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val drawBorder = Color.alpha(pillBorderColor) != 0
         val content = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val aspect = translationAspectRatio
-        if (aspect > 0f && width > 0 && height > 0) {
+        if (aspect > 0f && width > 0 && height > 0 && !translationStretch) {
             if (translationFillCenter) {
                 if (width.toFloat() / height > aspect) {
                     content.top = (height - width / aspect) / 2f

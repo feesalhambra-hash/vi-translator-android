@@ -2,6 +2,30 @@ package app.vitranslator.phone
 
 import android.content.Context
 
+/**
+ * The translation pills' look: the dark rounded bubble a translated line is drawn in, and the border
+ * around it. The border is off by default (a clean borderless pill), and its colour is the user's
+ * pick from [COLORS].
+ */
+object PillBorder {
+    /** the pill's fill: near-black, a little see-through */
+    val BACKGROUND = 0xD9000000.toInt()
+
+    val NEON_BLUE = 0xFF00E5FF.toInt()
+    val GREEN = 0xFF76FF03.toInt()
+    val WHITE = 0xFFFFFFFF.toInt()
+    val YELLOW = 0xFFFFD600.toInt()
+
+    /** the colours offered, in the order the settings show them */
+    val COLORS = listOf(NEON_BLUE, GREEN, WHITE, YELLOW)
+
+    /** the colour a new install starts with once the border is turned on */
+    val DEFAULT = GREEN
+
+    /** The border to draw: [color] while it's on, nothing (see-through) while it's off. */
+    fun of(on: Boolean, color: Int): Int = if (on) color else 0
+}
+
 /** The user's choices, kept across runs. */
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -72,10 +96,19 @@ class Prefs(ctx: Context) {
         p.edit().putString("button_color_$button", color).apply()
     }
 
-    /** The border around live translation pills; neon green preserves the original appearance. */
+    /** The border around live translation pills: off by default, a clean borderless dark pill. */
+    var pillBorderEnabled: Boolean
+        get() = p.getBoolean("pill_border_enabled", false)
+        set(v) = p.edit().putBoolean("pill_border_enabled", v).apply()
+
+    /** The border's colour, one of [PillBorder.COLORS] (anything else reads as [PillBorder.DEFAULT]). */
     var pillBorderColor: Int
-        get() = p.getInt("pill_border_color", 0xFFA8E063.toInt())
+        get() = p.getInt("pill_border_color", PillBorder.DEFAULT).takeIf { it in PillBorder.COLORS } ?: PillBorder.DEFAULT
         set(v) = p.edit().putInt("pill_border_color", v).apply()
+
+    /** The border to draw on a translation pill now (nothing while the border is off). */
+    val pillBorder: Int
+        get() = PillBorder.of(pillBorderEnabled, pillBorderColor)
 
     /** the screen last left: one of the bottom bar's (home, translator, source, show, more) or More's (profile, areas, pages, snapshot) */
     var lastScreen: String

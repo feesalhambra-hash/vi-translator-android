@@ -74,4 +74,21 @@ class LogicTest {
         assertEquals(AddressKind.BAD, Ps5Link.addressKind("192.168.1.300"))
         assertEquals(AddressKind.BAD, Ps5Link.addressKind("ps5.local"))
     }
+
+    @Test
+    fun thePillBorderIsOffUntilTheUserTurnsItOn() {
+        // (off: nothing drawn around the pill, a clean borderless dark bubble)
+        assertEquals(0, PillBorder.of(false, PillBorder.NEON_BLUE))
+        assertEquals(PillBorder.NEON_BLUE, PillBorder.of(true, PillBorder.NEON_BLUE))
+        assertEquals(0xD9000000.toInt(), PillBorder.BACKGROUND)
+    }
+
+    @Test
+    fun thePillBorderColoursTheUserCanPick() {
+        assertEquals(
+            listOf(0xFF00E5FF.toInt(), 0xFF76FF03.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFD600.toInt()),
+            PillBorder.COLORS,
+        )
+        assertTrue(PillBorder.DEFAULT in PillBorder.COLORS)
+    }
 }

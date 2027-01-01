@@ -183,26 +183,19 @@ class Reader(private val core: Core) {
                 val rgba = snap.rgba()
                 last = Triple(rgba, snap.width, snap.height)
                 levels = snap.levels()
-                if (!livePreview) {
-                    if (app.vitranslator.phone.ps.VideoOut.drawing) {
-                        val now = SystemClock.elapsedRealtime()
-                        val showOverlay = overlayPreview
-                        if (showOverlay != null && now - lastOverlayPreviewAt >= OVERLAY_PREVIEW_INTERVAL_MS) {
-                            lastOverlayPreviewAt = now
-                            small(rgba, snap.width, snap.height, previewWidth)?.let(showOverlay)
-                        }
-                    } else if (externalPreview) {
-                        val now = SystemClock.elapsedRealtime()
-                        val showOverlay = overlayPreview
-                        if (showOverlay != null && now - lastOverlayPreviewAt >= OVERLAY_PREVIEW_INTERVAL_MS) {
-                            lastOverlayPreviewAt = now
-                            small(rgba, snap.width, snap.height, previewWidth)?.let(showOverlay)
-                        }
-                    } else {
-                        preview?.let { show ->
-                            if (opts.threaded) previewLater(rgba, snap.width, snap.height, show)
-                            else small(rgba, snap.width, snap.height)?.let { shown++; show(it) }
-                        }
+                if (!livePreview && !app.vitranslator.phone.ps.VideoOut.drawing && !externalPreview) {
+                    preview?.let { show ->
+                        if (opts.threaded) previewLater(rgba, snap.width, snap.height, show)
+                        else small(rgba, snap.width, snap.height)?.let { shown++; show(it) }
+                    }
+                } else {
+                    // (the stream, the camera or the card draws the picture itself: the translation
+                    // pills still need a small copy to read, at a few a second)
+                    val now = SystemClock.elapsedRealtime()
+                    val showOverlay = overlayPreview
+                    if (showOverlay != null && now - lastOverlayPreviewAt >= OVERLAY_PREVIEW_INTERVAL_MS) {
+                        lastOverlayPreviewAt = now
+                        small(rgba, snap.width, snap.height, previewWidth)?.let(showOverlay)
                     }
                 }
                 val ocr = forOcr(rgba, snap.width, snap.height)

@@ -21,10 +21,10 @@ class FastFrameDifferenceTest {
         assertTrue(gate.isUnchanged(smallNoise))
 
         val changed = first.copy(luma = first.luma.copyOf().apply {
-            this[0] = 140
-            this[1] = 140
-            this[2] = 140
-            this[3] = 140
+            this[0] = 140.toByte()
+            this[1] = 140.toByte()
+            this[2] = 140.toByte()
+            this[3] = 140.toByte()
         })
         assertFalse(gate.isUnchanged(changed))
     }
