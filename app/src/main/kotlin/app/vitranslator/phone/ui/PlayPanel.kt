@@ -286,7 +286,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     /** Send only the neon frame's rectangle to the OCR/translation core. */
-    private fun syncReadingFrame(x: Float, y: Float, w: Float, h: Float) {
+    private fun syncReadingFrame(x: Float, y: Float, w: Float, height: Float) {
         val enabled = Prefs(h.act).readingFrameEnabled
         val area = JSONObject()
             .put("id", "reading_frame")
@@ -295,7 +295,7 @@ class PlayPanel(h: Host) : Panel(h) {
             .put("x", (if (enabled) x else 0f).toDouble())
             .put("y", (if (enabled) y else 0f).toDouble())
             .put("w", (if (enabled) w else 1f).toDouble())
-            .put("h", (if (enabled) h else 1f).toDouble())
+            .put("h", (if (enabled) height else 1f).toDouble())
             .put("placement", "over")
             .put("font_scale", 1.0)
             .put("font_family", "")
