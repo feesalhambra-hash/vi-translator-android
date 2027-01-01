@@ -61,7 +61,8 @@ class RustCore(context: Context, recognizer: Recognizer) : Core {
     )
 
     init {
-        // the free local translator ("local"): Google's on-device translation
+        // the local translator ("local"): optional DeepL, then Google HTTP and ML Kit
+        app.vitranslator.phone.run.MlTranslate.configure(ctx)
         app.vitranslator.core.setDeviceTranslator(app.vitranslator.phone.run.MlTranslate.device)
     }
 

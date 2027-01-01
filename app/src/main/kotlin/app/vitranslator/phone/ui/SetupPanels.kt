@@ -692,6 +692,25 @@ class TranslatorPanel(h: Host) : Panel(h) {
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
             })
         }
+        if (engine == "local") {
+            add(k.section(T("DeepL API key")))
+            val prefs = Prefs(h.act)
+            var deepLKey = prefs.deepLApiKey
+            val keyInput = k.input(deepLKey, T("Paste your DeepL API key"), password = true, ltr = true) {
+                deepLKey = it
+            }
+            add(k.field(
+                T("DeepL API key"),
+                keyInput,
+                T("Used by the free local translator first; Google Translate and ML Kit are automatic fallbacks. The key is encrypted on this phone."),
+            ))
+            add(k.button(T("Save DeepL API key"), primary = true) {
+                prefs.deepLApiKey = deepLKey
+                android.widget.Toast.makeText(h.act, T("DeepL API key saved."), android.widget.Toast.LENGTH_SHORT).show()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(8) }
+            })
+        }
         engines.firstOrNull { it.optString("id") == engine }?.let { e ->
             add(k.muted(T(e.optString("about")), small = true).apply { setPadding(k.dp(4), k.dp(12), k.dp(4), 0) })
         }

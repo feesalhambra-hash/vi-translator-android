@@ -1,7 +1,9 @@
 package app.vitranslator.phone.run
 
+import android.content.Context
 import app.vitranslator.core.DeviceTranslation
 import app.vitranslator.core.DeviceTranslator
+import app.vitranslator.phone.Prefs
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
@@ -25,12 +27,14 @@ import java.util.concurrent.TimeUnit
  * The free local translator: Google's on-device translation (ML Kit), English to the player's
  * language, offline once that language's model (about 30 MB) is on the phone. The core's "local"
  * translation service calls it ([device]) for the lines the reviewed memory doesn't know. The model
- * downloads automatically on first use, or from the Translator screen ([startDownload]); a free
- * online translation keeps first-use lines from waiting for that download.
+ * downloads automatically on first use, or from the Translator screen ([startDownload]); an optional
+ * DeepL API key is tried first, then Google's free HTTP translation keeps first-use lines available.
  */
 object MlTranslate {
     enum class State { UNSUPPORTED, MISSING, DOWNLOADING, READY, FAILED }
 
+    @Volatile
+    private var prefs: Prefs? = null
     private var translator: Translator? = null
     private var lang: String? = null
     private val ready = ConcurrentHashMap.newKeySet<String>()
@@ -41,6 +45,10 @@ object MlTranslate {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 1024
     }
     private val pool = Executors.newSingleThreadExecutor { r -> Thread(r, "mlkit-translate-download").apply { isDaemon = true } }
+
+    fun configure(context: Context) {
+        prefs = Prefs(context.applicationContext)
+    }
 
     /** ML Kit's code for one of the app's languages, or null when it has no model for it. */
     fun mlCode(code: String): String? {
@@ -181,9 +189,61 @@ object MlTranslate {
         }
     }
 
+    /** DeepL's free and paid REST hosts are selected by the key suffix. */
+    private fun translateDeepL(key: String, text: String): String {
+        val connection = URL(deepLEndpoint(key)).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = ONLINE_TIMEOUT_MS
+            connection.readTimeout = ONLINE_TIMEOUT_MS
+            connection.doOutput = true
+            connection.setRequestProperty("Authorization", "DeepL-Auth-Key $key")
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.outputStream.use { it.write(deepLRequest(text).toByteArray(StandardCharsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status !in 200..299) throw IOException("DeepL returned HTTP $status")
+            val response = connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val translated = deepLTranslation(response)
+            if (translated.isEmpty()) throw IOException("DeepL returned no translated text")
+            return translated
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    internal fun deepLEndpoint(key: String): String =
+        "https://${if (key.endsWith(":fx")) "api-free.deepl.com" else "api.deepl.com"}/v2/translate"
+
+    internal fun deepLRequest(text: String): String = JSONObject()
+        .put("text", JSONArray().put(text))
+        .put("source_lang", "EN")
+        .put("target_lang", "AR")
+        .toString()
+
+    internal fun deepLTranslation(response: String): String =
+        JSONObject(response).optJSONArray("translations")?.optJSONObject(0)?.optString("text").orEmpty().trim()
+
+    private fun deepLCacheCode(code: String, key: String): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "$code\u0000deepl:$hash"
+    }
+
     private fun translateForDevice(code: String, text: String): String {
         val c = mlCode(code)
         val cacheCode = c ?: onlineCode(code)
+        val deepLKey = prefs?.deepLApiKey.orEmpty()
+        if (deepLKey.isNotEmpty()) {
+            val deepLCode = deepLCacheCode(cacheCode, deepLKey)
+            cachedTranslation(deepLCode, text)?.let { return it }
+            try {
+                return rememberTranslation(deepLCode, text, translateDeepL(deepLKey, text))
+            } catch (e: Exception) {
+                android.util.Log.w("MlTranslate", "DeepL translation failed; trying Google and ML Kit", e)
+            }
+        }
         cachedTranslation(cacheCode, text)?.let { return it }
 
         var localFailure: Exception? = null
