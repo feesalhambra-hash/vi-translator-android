@@ -2,7 +2,6 @@ package app.vitranslator.phone.run
 
 import app.vitranslator.core.DeviceTranslation
 import app.vitranslator.core.DeviceTranslator
-import app.vitranslator.phone.ui.T
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
@@ -11,18 +10,23 @@ import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import org.json.JSONArray
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /**
  * The free local translator: Google's on-device translation (ML Kit), English to the player's
  * language, offline once that language's model (about 30 MB) is on the phone. The core's "local"
  * translation service calls it ([device]) for the lines the reviewed memory doesn't know. The model
- * downloads on first use, or from the Translator screen ([startDownload]), which shows its state.
+ * downloads automatically on first use, or from the Translator screen ([startDownload]); a free
+ * online translation keeps first-use lines from waiting for that download.
  */
 object MlTranslate {
     enum class State { UNSUPPORTED, MISSING, DOWNLOADING, READY, FAILED }
@@ -132,68 +136,100 @@ object MlTranslate {
         return Tasks.await(translatorFor(c).translate(text), 30, TimeUnit.SECONDS)
     }
 
-    private fun awaitModel(code: String) {
-        val c = mlCode(code) ?: throw IllegalArgumentException("no on-device model for $code")
-        if (state(code) == State.READY) return
-        startDownload(code)
-        if (c in ready) return
-        val download = downloads[c] ?: throw IllegalStateException(failed[c] ?: "Model download did not start")
+    private fun cachedTranslation(c: String, text: String): String? =
+        synchronized(translationCache) { translationCache["$c\u0000$text"] }
+
+    private fun rememberTranslation(c: String, text: String, translated: String): String {
+        synchronized(translationCache) { translationCache["$c\u0000$text"] = translated }
+        return translated
+    }
+
+    private fun onlineCode(code: String): String = when (code) {
+        "zh-Hans" -> "zh-CN"
+        "zh-Hant" -> "zh-TW"
+        "es-ES", "es-MX" -> "es"
+        "pt-BR" -> "pt"
+        "fil" -> "tl"
+        else -> code.substringBefore('-')
+    }
+
+    /** Google's public web translation endpoint keeps first-use translation available while ML Kit downloads. */
+    private fun translateOnline(code: String, text: String): String {
+        val query = URLEncoder.encode(text, StandardCharsets.UTF_8.name())
+        val target = URLEncoder.encode(onlineCode(code), StandardCharsets.UTF_8.name())
+        val connection = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=$target&dt=t&q=$query")
+            .openConnection() as HttpURLConnection
         try {
-            download.get(16, TimeUnit.MINUTES)
-        } catch (e: ExecutionException) {
-            throw (e.cause ?: e)
-        } catch (e: TimeoutException) {
-            throw IllegalStateException("Timed out downloading the ${code} translation model", e)
+            connection.requestMethod = "GET"
+            connection.connectTimeout = ONLINE_TIMEOUT_MS
+            connection.readTimeout = ONLINE_TIMEOUT_MS
+            connection.setRequestProperty("Accept", "application/json")
+            val status = connection.responseCode
+            if (status !in 200..299) throw IOException("Google Translate returned HTTP $status")
+            val response = connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val segments = JSONArray(response).optJSONArray(0)
+                ?: throw IOException("Google Translate returned an invalid response")
+            val translated = buildString {
+                for (i in 0 until segments.length()) {
+                    segments.optJSONArray(i)?.optString(0)?.let(::append)
+                }
+            }.trim()
+            if (translated.isEmpty()) throw IOException("Google Translate returned no translated text")
+            return translated
+        } finally {
+            connection.disconnect()
         }
     }
 
     private fun translateForDevice(code: String, text: String): String {
-        val c = mlCode(code) ?: throw IllegalArgumentException("no on-device model for $code")
-        val key = "$c\u0000$text"
-        synchronized(translationCache) {
-            translationCache[key]?.let { return it }
-        }
+        val c = mlCode(code)
+        val cacheCode = c ?: onlineCode(code)
+        cachedTranslation(cacheCode, text)?.let { return it }
 
-        awaitModel(code)
-        val translated = try {
-            translate(code, text)
-        } catch (first: Exception) {
-            // A model can be removed by the system after it was observed as ready. Download it again
-            // and retry this same line once instead of losing it until the source text changes.
-            ready.remove(c)
-            startDownload(code)
+        var localFailure: Exception? = null
+        if (c != null && c in ready) {
             try {
-                awaitModel(code)
-                translate(code, text)
-            } catch (retry: Exception) {
-                retry.addSuppressed(first)
-                throw retry
+                return rememberTranslation(cacheCode, text, translate(code, text))
+            } catch (e: Exception) {
+                localFailure = e
+                ready.remove(c)
+                android.util.Log.w("MlTranslate", "on-device translation failed for $code; trying online", e)
             }
         }
-        synchronized(translationCache) {
-            translationCache[key] = translated
+        // Never hold the live OCR callback waiting for a model download. If a previously installed
+        // model is not known to this process yet, the download task resolves it in the background.
+        if (c != null) startDownload(code)
+        try {
+            return rememberTranslation(cacheCode, text, translateOnline(code, text))
+        } catch (onlineFailure: Exception) {
+            if (c != null && downloaded(c)) {
+                try {
+                    return rememberTranslation(cacheCode, text, translate(code, text))
+                } catch (localRetry: Exception) {
+                    onlineFailure.addSuppressed(localRetry)
+                }
+            }
+            localFailure?.let(onlineFailure::addSuppressed)
+            throw onlineFailure
         }
-        return translated
     }
 
     /**
      * The core's "local" service on this phone: a line (or a sentence of it) translated on the device,
-     * or why not. A language not downloaded yet starts downloading on first use; the current line
-     * waits for the model so it is translated instead of being dropped.
+     * or why not. A language not downloaded yet starts downloading on first use, while the current
+     * line uses the online fallback instead of waiting for the model.
      */
     val device = object : DeviceTranslator {
         override fun translate(text: String, lang: String): DeviceTranslation {
-            val name = app.vitranslator.phone.App.core.languages().firstOrNull { it.code == lang }?.name ?: lang
-            return when (state(lang)) {
-                State.UNSUPPORTED -> DeviceTranslation("", T("The free local translator has no {lang}: choose another translation service.", "lang" to name))
-                else -> try {
-                    DeviceTranslation(translateForDevice(lang, text), null)
-                } catch (e: Exception) {
-                    val cause = e.cause ?: e
-                    android.util.Log.e("MlTranslate", "translation failed for $lang", cause)
-                    DeviceTranslation("", failed[mlCode(lang)] ?: cause.message ?: cause.javaClass.simpleName)
-                }
+            return try {
+                DeviceTranslation(translateForDevice(lang, text), null)
+            } catch (e: Exception) {
+                val cause = e.cause ?: e
+                android.util.Log.e("MlTranslate", "translation failed for $lang", cause)
+                DeviceTranslation("", cause.message ?: cause.javaClass.simpleName)
             }
         }
     }
+
+    private const val ONLINE_TIMEOUT_MS = 8_000
 }

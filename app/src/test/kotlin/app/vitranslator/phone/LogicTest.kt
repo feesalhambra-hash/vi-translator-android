@@ -40,10 +40,22 @@ class LogicTest {
 
     @Test
     fun areaRectanglesStayInTheFrame() {
-        val r = StubCore.boundsOf(StubCore.Area("s", 0.1f, 0.8f, 0.9f, 1.2f), 1920, 1080)
-        assertEquals(listOf(192, 864, 1728, 1080), r.toList())
-        val (l, t, rr, b) = StubCore.boundsOf(StubCore.Area("t", 1f, 1f, 1f, 1f), 100, 100).toList()
-        assertTrue(rr - l >= 1 && b - t >= 1 && rr <= 100 && b <= 100)
+        assertEquals(
+            listOf(0, 0, 1920, 1080),
+            StubCore.boundsOf(StubCore.Area("s", 0.1f, 0.8f, 0.9f, 1.2f), 1920, 1080).toList(),
+        )
+        assertEquals(
+            listOf(0, 0, 100, 100),
+            StubCore.boundsOf(StubCore.Area("t", 1f, 1f, 1f, 1f), 100, 100).toList(),
+        )
+    }
+
+    @Test
+    fun invalidOrEmptyCropsFallBackToTheWholeFrame() {
+        val frame = ByteArray(16 * 16 * 4) { (it and 255).toByte() }
+        assertEquals(frame.size, StubCore.crop(frame, 16, 8, 8, 7, 12).size)
+        assertEquals(frame.size, StubCore.crop(frame, 16, -1, 0, 8, 8).size)
+        assertEquals(8 * 8 * 4, StubCore.crop(frame, 16, 8, 8, 16, 16).size)
     }
 
     @Test

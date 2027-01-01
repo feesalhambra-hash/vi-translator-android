@@ -166,7 +166,7 @@ class YuvFrame(
     private val rotationDegrees: Int = 0,
 ) : Frame {
     override fun fastSamples(): FrameSamples {
-        val pic = image.cropRect.takeIf { !it.isEmpty } ?: Rect(0, 0, image.width, image.height)
+        val pic = frameRect()
         val p = image.planes[0]
         val y = p.buffer.duplicate().apply { rewind() }
         val rotation = rotationDegrees.mod(360)
@@ -185,7 +185,7 @@ class YuvFrame(
 
     override fun snapshot(): Snapshot {
         // (the decoder's buffers may be a little bigger than the picture, 1088 rows for 1080: its crop is the picture)
-        val pic = image.cropRect.takeIf { !it.isEmpty } ?: Rect(0, 0, image.width, image.height)
+        val pic = frameRect()
         val p = image.planes
         return YuvSnapshot(
             pic,
@@ -199,6 +199,12 @@ class YuvFrame(
         val d = b.duplicate()
         d.rewind()
         return ByteArray(d.remaining()).also { d.get(it) }
+    }
+
+    private fun frameRect(): Rect {
+        val full = Rect(0, 0, image.width, image.height)
+        val crop = Rect(image.cropRect)
+        return if (crop.intersect(full) && !crop.isEmpty) crop else full
     }
 }
 
