@@ -15,10 +15,9 @@ class MorePanel(h: Host) : Panel(h) {
     override fun refresh() {
         view.removeAllViews()
         add(k.pageTitle(T("More"), T("Game and app settings")))
-        val profile = cfg.activeProfile()?.optString("name").orEmpty()
         add(tiles(
-            tile("profile", R.drawable.ic_profile, k.accentUi, T("Game profile"), profile),
-            tile("areas", R.drawable.ic_areas, k.orange, T("Read areas"), T("Where the app reads text in the picture")),
+            tile("source", R.drawable.ic_source, k.accentUi, T("Picture source"), T("Choose where the game picture comes from")),
+            tile("translator", R.drawable.ic_translator, k.orange, T("Translator"), T("Language and translation engine")),
         ))
         add(tiles(
             tile("pages", R.drawable.ic_pages, k.neon, T("Game pages"), T("Game pages with ready translations")),
@@ -54,10 +53,6 @@ class MorePanel(h: Host) : Panel(h) {
         val display = k.box(16)
         display.addView(k.switch("عرض الترجمة على الصورة", cfg.bool("device_overlays", true)) {
             cfg.put("device_overlays", it, now = true)
-        })
-        display.addView(k.divider())
-        display.addView(k.switch("عرض مربع الترجمة في الأسفل", Prefs(h.act).stackedLines) {
-            Prefs(h.act).stackedLines = it
         })
         display.addView(k.divider())
         display.addView(k.switch("تلوين أزرار البلايستيشن", Prefs(h.act).colorPlayStationButtons) {

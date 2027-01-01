@@ -23,6 +23,8 @@ import app.vitranslator.phone.read.Reader
 import app.vitranslator.phone.run.Live
 import app.vitranslator.phone.run.TranslateService
 import app.vitranslator.phone.xbox.XboxActivity
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Home: the picture with the read areas and their translations, what is happening (ready or
@@ -34,6 +36,8 @@ class PlayPanel(h: Host) : Panel(h) {
     private val start: TextView
     private val startNote: TextView
     private val preview = PreviewView(k, cfg)
+    private val readingFrame = NeonReadingFrameView(k)
+    private var frameToggle: View? = null
     private val stageMsg: LinearLayout
     private val stats: TextView
     /** the stream line (stream_stats): the Remote Play stream's fps, decode time, losses, bitrate, picture and decoder */
@@ -103,6 +107,28 @@ class PlayPanel(h: Host) : Panel(h) {
     private var fullStats: TextView? = null
 
     init {
+        val framePrefs = Prefs(h.act)
+        readingFrame.setFractions(
+            framePrefs.readingFrameX,
+            framePrefs.readingFrameY,
+            framePrefs.readingFrameW,
+            framePrefs.readingFrameH,
+        )
+        readingFrame.visibility = if (framePrefs.readingFrameEnabled) View.VISIBLE else View.GONE
+        readingFrame.changed = { x, y, w, h ->
+            framePrefs.readingFrameX = x
+            framePrefs.readingFrameY = y
+            framePrefs.readingFrameW = w
+            framePrefs.readingFrameH = h
+            syncReadingFrame(x, y, w, h)
+        }
+        syncReadingFrame(
+            framePrefs.readingFrameX,
+            framePrefs.readingFrameY,
+            framePrefs.readingFrameW,
+            framePrefs.readingFrameH,
+        )
+
         // ---- who we are, and the game profile in use (to its screen)
         val logo = android.widget.ImageView(h.act).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -117,9 +143,8 @@ class PlayPanel(h: Host) : Panel(h) {
             background = k.round(k.panel, 999, k.line)
             setPadding(k.dp(14), k.dp(10), k.dp(14), k.dp(10))
             gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            contentDescription = T("Game profile")
-            setOnClickListener { h.go("profile") }
+            isClickable = false
+            contentDescription = T("Reading frame")
         }
         add(k.row(logo, k.grow(k.text("بلاي ترانس · PlayTrans", k.base + 4f, k.text, k.heavy)), profileChip, gap = 12).apply {
             setPadding(0, k.dp(10), 0, k.dp(2))
@@ -150,6 +175,9 @@ class PlayPanel(h: Host) : Panel(h) {
         val buttons = k.row(
             k.iconButton(R.drawable.ic_camera, T("Translate the whole picture")) { snapshot() },
             k.iconButton(R.drawable.ic_fullscreen, T("Full screen")) { fullScreen() },
+            k.iconButton(R.drawable.ic_areas, T("Reading frame")) { toggleReadingFrame() }.also { frameToggle = it }.apply {
+                contentDescription = T("Reading frame")
+            },
             gap = 8,
         )
         val stage = FrameLayout(h.act).apply {
@@ -162,6 +190,7 @@ class PlayPanel(h: Host) : Panel(h) {
             // (sized to the picture, not to the stage: a page stretched to "match parent" in a stage
             // that wraps its content keeps the size it had in landscape)
             addView(tvPage, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
+            addView(readingFrame, FrameLayout.LayoutParams(-1, -2))
             addView(stageMsg, FrameLayout.LayoutParams(-1, -1))
             addView(stats, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
             addView(streamLine, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(0, 0, k.dp(100), 0) })
@@ -197,10 +226,18 @@ class PlayPanel(h: Host) : Panel(h) {
             cfg.put("live_translations", it)
             refresh()
         }
+        val frame = toggleCard(R.drawable.ic_areas, T("Reading frame"), Prefs(h.act).readingFrameEnabled) {
+            val prefs = Prefs(h.act)
+            prefs.readingFrameEnabled = it
+            readingFrame.visibility = if (it) View.VISIBLE else View.GONE
+            syncReadingFrame(prefs.readingFrameX, prefs.readingFrameY, prefs.readingFrameW, prefs.readingFrameH)
+            refreshFrameToggle()
+        }
         add(LinearLayout(h.act).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(overlays, LinearLayout.LayoutParams(0, -1, 1f))
             addView(live, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(12) })
+            addView(frame, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(12) })
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(18) }
         })
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
@@ -248,7 +285,62 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
+    /** Send only the neon frame's rectangle to the OCR/translation core. */
+    private fun syncReadingFrame(x: Float, y: Float, w: Float, h: Float) {
+        val enabled = Prefs(h.act).readingFrameEnabled
+        val area = JSONObject()
+            .put("id", "reading_frame")
+            .put("name", "Reading frame")
+            .put("enabled", true)
+            .put("x", (if (enabled) x else 0f).toDouble())
+            .put("y", (if (enabled) y else 0f).toDouble())
+            .put("w", (if (enabled) w else 1f).toDouble())
+            .put("h", (if (enabled) h else 1f).toDouble())
+            .put("placement", "over")
+            .put("font_scale", 1.0)
+            .put("font_family", "")
+            .put("background", "game")
+        cfg.c.put("areas", JSONArray().put(area))
+        cfg.put("device_overlays", true)
+        val more = cfg.profileOpts().optJSONObject("more") ?: JSONObject().also { cfg.profileOpts().put("more", it) }
+        more.put(Cfg.COVER, true)
+        val style = cfg.style()
+        style.put("bg_opacity", 0.96)
+        cfg.touched("areas", "style", "profile_opts")
+    }
+
+    private fun toggleReadingFrame() {
+        val prefs = Prefs(h.act)
+        prefs.readingFrameEnabled = !prefs.readingFrameEnabled
+        readingFrame.visibility = if (prefs.readingFrameEnabled) View.VISIBLE else View.GONE
+        syncReadingFrame(
+            prefs.readingFrameX,
+            prefs.readingFrameY,
+            prefs.readingFrameW,
+            prefs.readingFrameH,
+        )
+        refreshFrameToggle()
+    }
+
+    private fun refreshFrameToggle() {
+        val enabled = Prefs(h.act).readingFrameEnabled
+        frameToggle?.let { button ->
+            button.background = k.round(
+                if (enabled) 0xAA00E5FF.toInt() else 0x66000000,
+                999,
+                if (enabled) 0xFF00E5FF.toInt() else 0x33FFFFFF,
+                1,
+            )
+            button.alpha = if (enabled) 1f else 0.72f
+        }
+    }
+
     override fun refresh() {
+        Prefs(h.act).stackedLines = false
+        val framePrefs = Prefs(h.act)
+        readingFrame.visibility = if (framePrefs.readingFrameEnabled) View.VISIBLE else View.GONE
+        refreshFrameToggle()
+        syncReadingFrame(framePrefs.readingFrameX, framePrefs.readingFrameY, framePrefs.readingFrameW, framePrefs.readingFrameH)
         langs = App.core.languages()
         if (overlayUrl == null) h.io {
             val url = App.core.localViewerUrl()
@@ -291,7 +383,7 @@ class PlayPanel(h: Host) : Panel(h) {
             Live.State.STARTING, Live.State.CONNECTING -> T("Starting…")
             else -> T("Ready to translate")
         }
-        profileChip.text = cfg.activeProfile()?.optString("name").orEmpty().ifEmpty { T("Game profile") }
+        profileChip.text = T("Reading frame")
         val console = Prefs(h.act).console
         startNote.text = when {
             console == "xbox" && Prefs(h.act).xboxWebPlayer -> T("Xbox: Microsoft's Remote Play player opens; keep the phone's screen on while playing.")
@@ -306,7 +398,7 @@ class PlayPanel(h: Host) : Panel(h) {
         glance()
         listTvs()
         paused.visibility = if (cfg.bool("live_translations", true)) View.GONE else View.VISIBLE
-        liveSection.visibility = if (Prefs(h.act).stackedLines) View.VISIBLE else View.GONE
+        liveSection.visibility = View.GONE
         lines()
     }
 
@@ -408,9 +500,7 @@ class PlayPanel(h: Host) : Panel(h) {
         val lang = langs.firstOrNull { it.code == cfg.str("target_lang", "ar") }
         val engine = Schema.engineName(cfg.str("engine", "local"))
         glance.addView(glanceLine(R.drawable.ic_translator, T("Language"), (lang?.name ?: cfg.str("target_lang")) + " · " + engine) { h.go("translator") })
-        val areas = cfg.areas()
-        val names = (0 until areas.length()).map { areas.getJSONObject(it) }.filter { it.optBoolean("enabled", true) && !it.optBoolean("unlisted") }.joinToString(", ") { it.optString("name") }
-        glance.addView(glanceLine(R.drawable.ic_areas, T("Read areas"), names.ifEmpty { "—" }) { h.go("areas") })
+        glance.addView(glanceLine(R.drawable.ic_areas, T("Reading frame"), T("Neon OCR region · drag to resize")) {})
     }
 
     private fun glanceLine(icon: Int, key: String, value: String, change: () -> Unit): View =
@@ -699,6 +789,24 @@ class PlayPanel(h: Host) : Panel(h) {
             drawText = url == null
             overVideo = true
         }
+        val framePrefs = Prefs(h.act)
+        val bigFrame = NeonReadingFrameView(k).apply {
+            setFractions(
+                framePrefs.readingFrameX,
+                framePrefs.readingFrameY,
+                framePrefs.readingFrameW,
+                framePrefs.readingFrameH,
+            )
+            visibility = if (framePrefs.readingFrameEnabled) View.VISIBLE else View.GONE
+            changed = { x, y, w, h ->
+                framePrefs.readingFrameX = x
+                framePrefs.readingFrameY = y
+                framePrefs.readingFrameW = w
+                framePrefs.readingFrameH = h
+                readingFrame.setFractions(x, y, w, h)
+                syncReadingFrame(x, y, w, h)
+            }
+        }
         // (the stream's video full screen, under the picture: see the Play tab's)
         val bigVideo = android.view.SurfaceView(h.act)
         showVideo(bigVideo) { true }
@@ -787,6 +895,7 @@ class PlayPanel(h: Host) : Panel(h) {
             addView(bigVideo, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
             addView(big, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             page?.let { addView(it, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START)) }
+            addView(bigFrame, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             addView(controls, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             setOnClickListener { if (controls.visibility == View.VISIBLE) hide.run() else showControls() }
         }
@@ -797,6 +906,7 @@ class PlayPanel(h: Host) : Panel(h) {
         fullState()
         showControls()
         pinOver(bigVideo, big)
+        pinOver(bigFrame, big)
         page?.let { pinOver(it, big) }
         d.setContentView(root)
         val before = h.act.requestedOrientation
