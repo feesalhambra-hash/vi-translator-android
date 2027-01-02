@@ -16,8 +16,20 @@ import kotlin.random.Random
  */
 class Demo {
 
-    /** one read: the spoken line and the objective at the corner, in both languages */
-    data class Scene(val en: String, val ar: String, val hud: String, val hudAr: String)
+    /** one row of a menu, in both languages */
+    data class Row(val en: String, val ar: String)
+
+    /**
+     * one read: the spoken line and the objective at the corner, in both languages, or a menu whose
+     * every row is read as its own line
+     */
+    data class Scene(
+        val en: String = "",
+        val ar: String = "",
+        val hud: String = "",
+        val hudAr: String = "",
+        val rows: List<Row> = emptyList(),
+    )
 
     /** a line's place in the picture, as fractions of it (the same shape as a read block) */
     private data class Box(val left: Float, val top: Float, val right: Float, val bottom: Float)
@@ -52,6 +64,10 @@ class Demo {
         textSize = size
         return measureText(text)
     }
+
+    /** where a menu's row sits: the same place the game draws it, so its pill covers it exactly */
+    private fun rowBox(row: Row, index: Int): Box =
+        glyphBox(row.en, H * (MENU_FIRST + index * MENU_STEP), H * MENU_SIZE, W * MENU_LEFT, 0f)
 
     /** The picture as the game would show it: the scene's English text, drawn at the boxes above. */
     fun picture(index: Int): Bitmap {
@@ -88,6 +104,22 @@ class Demo {
             c.drawRect(dx, H * 0.62f, dx + W * 0.035f, H * 0.62f + H * 0.006f, lane)
             dx += W * 0.075f
         }
+        if (scene.rows.isNotEmpty()) {
+            c.drawRect(W * 0.09f, H * 0.22f, W * 0.62f, H * 0.66f, Paint().apply { color = Color.rgb(12, 15, 20) })
+            val text = Paint(paint).apply {
+                color = Color.rgb(236, 241, 248)
+                isAntiAlias = true
+                setShadowLayer(H * 0.006f, 0f, H * 0.002f, Color.BLACK)
+            }
+            text.textSize = H * MENU_SIZE
+            val chosen = Paint().apply { color = Color.rgb(232, 176, 96) }
+            for ((i, row) in scene.rows.withIndex()) {
+                val y = H * (MENU_FIRST + i * MENU_STEP)
+                if (i == 0) c.drawRect(W * 0.11f, y - H * 0.036f, W * 0.60f, y + H * 0.016f, Paint().apply { color = Color.rgb(26, 32, 42) })
+                c.drawText(row.en, W * MENU_LEFT, y, if (i == 0) chosen else text)
+            }
+            return bmp
+        }
         // (the two lines the game itself draws: the objective and the spoken line)
         val text = Paint(paint).apply {
             color = Color.rgb(236, 241, 248)
@@ -104,6 +136,12 @@ class Demo {
     /** The pills for that picture: the spoken line, and the objective as a line that is not spoken. */
     fun labels(index: Int): List<PreviewView.TranslationLabel> {
         val scene = scenes[index % scenes.size]
+        if (scene.rows.isNotEmpty()) {
+            return scene.rows.mapIndexed { i, row ->
+                val b = rowBox(row, i)
+                PreviewView.TranslationLabel(row.ar, b.left, b.top, b.right, b.bottom, subtitle = false)
+            }
+        }
         val d = dialogue(scene)
         val o = objective(scene)
         return listOf(
@@ -119,11 +157,24 @@ class Demo {
         private const val DIALOGUE = 0.032f
         private const val OBJECTIVE = 0.024f
 
+        /** a menu's rows: their size, the first one's baseline, and how far apart they sit */
+        private const val MENU_SIZE = 0.030f
+        private const val MENU_FIRST = 0.305f
+        private const val MENU_STEP = 0.072f
+        private const val MENU_LEFT = 0.14f
+
         /** The lines the demo plays, one scene after another. */
         val scenes: List<Scene> = listOf(
             Scene("I was wondering when you'd show up.", "كنت أتساءل متى ستظهر.", "Objective: find the stolen car", "المهمة: اعثر على السيارة المسروقة"),
             Scene("The engine's still warm. He can't be far.", "المحرك لا يزال دافئاً. لا يمكن أن يكون بعيداً.", "Objective: follow the tracks", "المهمة: اتبع الآثار"),
             Scene("They're here. Stay close and keep quiet.", "هم هنا. ابق قريباً والتزم الهدوء.", "Press X to hide", "اضغط X للاختباء"),
+            Scene(rows = listOf(
+                Row("Continue", "متابعة"),
+                Row("Story Mode", "وضع القصة"),
+                Row("Online", "اللعب الجماعي"),
+                Row("Settings", "الإعدادات"),
+                Row("Quit", "خروج"),
+            )),
         )
 
         val count: Int get() = scenes.size
