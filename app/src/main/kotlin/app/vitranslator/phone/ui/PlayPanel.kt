@@ -255,12 +255,31 @@ class PlayPanel(h: Host) : Panel(h) {
             addView(frame, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(12) })
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(18) }
         })
-        add(pillBorderCard().apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
-        })
-        add(dialogueCard().apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
-        })
+        // ---- the translation bubbles over the picture, their border, and what they carry
+        val bubblePrefs = Prefs(h.act)
+        val borderCard = pillBorderCard()
+        val dialogue = settingsSwitchCard(
+            icon = R.drawable.ic_translator,
+            title = T("Dialogue only"),
+            on = bubblePrefs.dialogueOnly,
+            hint = ::dialogueHint,
+        ) { on -> bubblePrefs.dialogueOnly = on }
+        val bubbles = settingsSwitchCard(
+            icon = R.drawable.ic_show,
+            title = T("Translation bubbles"),
+            on = bubblePrefs.bubbles,
+            hint = ::bubblesHint,
+        ) { on ->
+            bubblePrefs.bubbles = on
+            applyArLabels()
+            setCardEnabled(borderCard, on)
+            setCardEnabled(dialogue, on)
+        }
+        for (card in listOf(bubbles, borderCard, dialogue)) {
+            add(card.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
+        }
+        setCardEnabled(borderCard, bubblePrefs.bubbles)
+        setCardEnabled(dialogue, bubblePrefs.bubbles)
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
 
         // ---- live translations
@@ -390,25 +409,30 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     /**
-     * What the pills carry: the game's spoken lines alone (the subtitles near the bottom, one pill per
-     * subtitle), or every line on the picture, its HUD and menus too.
+     * A card with a switch and the line that says what the switch does: the translation bubbles
+     * themselves, and what they carry.
      */
-    private fun dialogueCard(): View {
-        val prefs = Prefs(h.act)
-        val hint = k.text(dialogueHint(prefs.dialogueOnly), k.base - 1.5f, k.muted)
+    private fun settingsSwitchCard(
+        icon: Int,
+        title: String,
+        on: Boolean,
+        hint: (Boolean) -> String,
+        changed: (Boolean) -> Unit,
+    ): View {
+        val text = k.text(hint(on), k.base - 1.5f, k.muted)
         lateinit var toggle: SwitchRow
-        toggle = k.switch("", prefs.dialogueOnly, small = true) { on ->
-            prefs.dialogueOnly = on
-            hint.text = dialogueHint(on)
-        }.apply { contentDescription = T("Dialogue only") }
+        toggle = k.switch("", on, small = true) { now ->
+            text.text = hint(now)
+            changed(now)
+        }.apply { contentDescription = title }
         return k.column(
             k.row(
-                k.iconChip(R.drawable.ic_translator, k.accentUi, 36, 18),
-                k.grow(k.text(T("Dialogue only"), k.base + 1f, k.text, k.heavy)),
+                k.iconChip(icon, k.accentUi, 36, 18),
+                k.grow(k.text(title, k.base + 1f, k.text, k.heavy)),
                 toggle,
                 gap = 10,
             ),
-            hint.apply { setPadding(0, k.dp(6), 0, 0) },
+            text.apply { setPadding(0, k.dp(6), 0, 0) },
         ).apply {
             background = k.round(k.panel, 22, k.line)
             setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
@@ -416,6 +440,21 @@ class PlayPanel(h: Host) : Panel(h) {
             setOnClickListener { toggle.performClick() }
         }
     }
+
+    /** A card whose switch is off stays readable, not usable: what it sets needs the bubbles. */
+    private fun setCardEnabled(card: View, on: Boolean) {
+        card.alpha = if (on) 1f else 0.45f
+        fun walk(v: View) {
+            v.isEnabled = on
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(card)
+    }
+
+    private fun bubblesHint(on: Boolean): String = T(
+        if (on) "The translated lines are drawn over the picture, each in its own dark pill."
+        else "Nothing is drawn over the picture, and it isn't read for the pills: the game stays as it is.",
+    )
 
     private fun dialogueHint(on: Boolean): String = T(
         if (on) "Only the game's spoken lines, near the bottom: HUD, menus and objectives stay as they are."
@@ -484,7 +523,7 @@ class PlayPanel(h: Host) : Panel(h) {
         refreshFrameToggle()
         syncReadingFrame(framePrefs.readingFrameX, framePrefs.readingFrameY, framePrefs.readingFrameW, framePrefs.readingFrameH)
         langs = App.core.languages()
-        val overlaysOnPhone = cfg.bool("device_overlays", true)
+        val overlaysOnPhone = bubblesOn()
         preview.drawText = false
         preview.drawTranslationLabels = overlaysOnPhone
         applyPillBorder()
@@ -595,7 +634,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     fun cameraMode(active: Boolean) {
-        cameraOverlayActive = active && Prefs(h.act).preview && cfg.bool("device_overlays", true)
+        cameraOverlayActive = active && Prefs(h.act).preview && bubblesOn()
         cameraPreview.visibility = if (active) View.VISIBLE else View.GONE
         preview.transparent = active
         preview.overVideo = !active
@@ -624,9 +663,12 @@ class PlayPanel(h: Host) : Panel(h) {
         applyArLabels()
     }
 
+    /** The translation bubbles are wanted now: their own switch, and the overlays' one. */
+    private fun bubblesOn(): Boolean = Prefs(h.act).bubbles && cfg.bool("device_overlays", true)
+
     /** Draw the AR pills over the picture: the camera's and every stream's, the same way. */
     private fun applyArLabels() {
-        val on = cfg.bool("device_overlays", true)
+        val on = bubblesOn()
         preview.translationAspectRatio = arAspect
         preview.translationFillCenter = cameraOverlayActive
         preview.translationStretch = !cameraOverlayActive
@@ -847,7 +889,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     private fun recognizeOverlay(bitmap: Bitmap, recycleBitmap: Boolean = false) {
-        if (!cfg.bool("device_overlays", true)) {
+        if (!bubblesOn()) {
             overlayOcrGeneration++
             pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
             releaseOverlayOcrFrame(OverlayOcrFrame(bitmap, recycleBitmap, 0L))

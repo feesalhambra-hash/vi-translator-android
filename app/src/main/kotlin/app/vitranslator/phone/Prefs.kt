@@ -111,6 +111,14 @@ class Prefs(ctx: Context) {
         get() = PillBorder.of(pillBorderEnabled, pillBorderColor)
 
     /**
+     * The translation bubbles over the picture, on or off with their own switch: off draws nothing at
+     * all over the game, which is also the way to keep the phone from reading pictures for nothing.
+     */
+    var bubbles: Boolean
+        get() = p.getBoolean("translation_bubbles", true)
+        set(v) = p.edit().putBoolean("translation_bubbles", v).apply()
+
+    /**
      * The AR pills carry the game's dialogue only (the spoken lines near the bottom), not its HUD and
      * menus: on by default, as the pills are meant to read the story, and off shows every line.
      */
