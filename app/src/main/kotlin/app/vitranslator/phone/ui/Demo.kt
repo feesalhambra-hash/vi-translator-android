@@ -26,23 +26,31 @@ class Demo {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
 
-    /** the line, and where its box sits, in one place so the pill always covers the English */
+    /** the line's glyph box: the height the pill takes, so the Arabic reads the English's own size */
+    private fun glyphBox(text: String, baseline: Float, size: Float, leftPx: Float, padX: Float): Box {
+        paint.textSize = size
+        val w = paint.measureText(text)
+        return Box(
+            leftPx / W,
+            (baseline + paint.ascent()) / H,
+            (leftPx + w + padX) / W,
+            (baseline + paint.descent()) / H,
+        )
+    }
+
     private fun dialogue(scene: Scene): Box {
-        paint.textSize = H * 0.032f
-        val w = paint.measureText(scene.en)
-        val half = (w / 2 + W * 0.012f) / W
-        val mid = H * 0.855f / H
-        val tall = (paint.descent() - paint.ascent() + H * 0.012f) / H
-        return Box(0.5f - half, mid - tall / 2, 0.5f + half, mid + tall / 2)
+        val size = H * DIALOGUE
+        return glyphBox(scene.en, H * 0.865f, size, (W - paint.sizeOf(scene.en, size)) / 2, 0f)
     }
 
     private fun objective(scene: Scene): Box {
-        paint.textSize = H * 0.024f
-        val w = paint.measureText(scene.hud)
-        val left = 0.055f
-        val mid = 0.115f
-        val tall = (paint.descent() - paint.ascent() + H * 0.010f) / H
-        return Box(left, mid - tall / 2, left + (w / W) + 0.016f, mid + tall / 2)
+        val size = H * OBJECTIVE
+        return glyphBox(scene.hud, H * 0.125f, size, W * 0.06f, 0f)
+    }
+
+    private fun Paint.sizeOf(text: String, size: Float): Float {
+        textSize = size
+        return measureText(text)
     }
 
     /** The picture as the game would show it: the scene's English text, drawn at the boxes above. */
@@ -86,9 +94,9 @@ class Demo {
             isAntiAlias = true
             setShadowLayer(H * 0.006f, 0f, H * 0.002f, Color.BLACK)
         }
-        text.textSize = H * 0.024f
+        text.textSize = H * OBJECTIVE
         c.drawText(scene.hud, W * 0.06f, H * 0.125f, text)
-        text.textSize = H * 0.032f
+        text.textSize = H * DIALOGUE
         c.drawText(scene.en, W / 2f - text.measureText(scene.en) / 2, H * 0.865f, text)
         return bmp
     }
@@ -108,6 +116,8 @@ class Demo {
         const val ASPECT = 16f / 9f
         private const val W = 1920
         private const val H = 1080
+        private const val DIALOGUE = 0.032f
+        private const val OBJECTIVE = 0.024f
 
         /** The lines the demo plays, one scene after another. */
         val scenes: List<Scene> = listOf(

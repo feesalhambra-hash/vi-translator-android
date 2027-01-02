@@ -301,8 +301,11 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             val availableTextHeight = (anchor.height() - 2 * verticalPad).coerceAtLeast(1f)
             // the line's own height sets the size, in steps: the few pixels a box rises or falls
             // between two reads must not resize the text, which reads as the pill breathing
+            // (the line's box carries its leading: set a little under it, the text reads the size of
+            // the English the pill covers instead of a size taller than it)
             val sizeStep = max(2f, height * 0.006f)
-            val lineSize = ((anchor.height() / sizeStep).roundToInt() * sizeStep).coerceAtLeast(1f)
+            val lineSize = ((anchor.height() * TEXT_OF_LINE / sizeStep).roundToInt() * sizeStep)
+                .coerceAtLeast(1f)
             val smallest = lineSize * 0.6f
             paint.textSize = lineSize
             fun makeLayout(w: Int) =
@@ -542,6 +545,9 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
 
         /** how often a preview over a video surface looks whether the video started or stopped */
         const val VIDEO_CHECK_MS = 400L
+
+        /** how much of a line's box the pill's text takes: the rest is the line's leading */
+        const val TEXT_OF_LINE = 0.82f
 
         /**
          * Where the translation is drawn for an area (the desktop's common.js rectFor, the same
