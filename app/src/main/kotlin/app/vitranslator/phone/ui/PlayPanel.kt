@@ -116,7 +116,7 @@ class PlayPanel(h: Host) : Panel(h) {
     /** the demo: which scene it is on, and the beat that brings the next one */
     private val demoSource = Demo()
     private var demoScene = 0
-    private val demoBeat = Runnable {
+    private val demoBeat: Runnable = Runnable {
         if (!Prefs(h.act).demoMode) return@Runnable
         demoScene = (demoScene + 1) % Demo.count
         demoApply()
