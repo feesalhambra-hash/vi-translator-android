@@ -50,12 +50,16 @@ class ArOverlay(
 
     // (the newest picture read: touched on the main thread only)
     private var blocks: List<RecognizedTextBlock> = emptyList()
+    private var spoken: Set<String> = emptySet()
     private var width = 0
     private var height = 0
 
     /** The text blocks of the newest picture read (main thread). */
     fun read(blocks: List<RecognizedTextBlock>, width: Int, height: Int) {
-        val picked = if (dialogueOnly()) Dialogue.subtitles(blocks, width, height) else blocks
+        // (the spoken lines are known either way: the auto fill draws them as a bar and the rest clear)
+        val spoken = Dialogue.subtitles(blocks, width, height)
+        val picked = if (dialogueOnly()) spoken else blocks
+        this.spoken = spoken.mapTo(HashSet()) { it.text.trim() }
         this.blocks = picked
         this.width = width
         this.height = height
@@ -66,6 +70,7 @@ class ArOverlay(
     /** Nothing to show any more: the picture stopped, or another source took over. */
     fun clear() {
         blocks = emptyList()
+        spoken = emptySet()
         placed.clear()
         width = 0
         height = 0
@@ -130,9 +135,11 @@ class ArOverlay(
                 snap(block.top.toFloat() / h),
                 snap(block.right.toFloat() / w),
                 snap(block.bottom.toFloat() / h),
+                text in spoken,
             )
             val kept = placed[text]
-            if (kept != null && kept.label.samePlaceAs(fresh)) kept.seenAt = now else placed[text] = Placed(fresh, now)
+            val same = kept != null && kept.label.subtitle == fresh.subtitle && kept.label.samePlaceAs(fresh)
+            if (same) kept?.seenAt = now else placed[text] = Placed(fresh, now)
         }
         placed.values.removeAll { now - it.seenAt > GRACE_MS }
         shown(placed.values.map { it.label }, w.toFloat() / h)

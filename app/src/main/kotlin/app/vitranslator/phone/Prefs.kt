@@ -28,6 +28,20 @@ object PillBorder {
 
 /** The user's choices, kept across runs. */
 class Prefs(ctx: Context) {
+    companion object {
+        /** the pill as the dark bubble */
+        const val PILL_DARK = "dark"
+
+        /** the pill with no box, the game's own line showing through */
+        const val PILL_CLEAR = "clear"
+
+        /** spoken lines as the dark bar, everything else clear */
+        const val PILL_AUTO = "auto"
+
+        /** the fills offered, in the order the settings show them */
+        val FILLS = listOf(PILL_DARK, PILL_CLEAR, PILL_AUTO)
+    }
+
     private val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
     /** "ps5", "xbox", "card" or "camera" ("" until chosen) */
@@ -107,12 +121,13 @@ class Prefs(ctx: Context) {
         set(v) = p.edit().putInt("pill_border_color", v).apply()
 
     /**
-     * The pill's fill: the dark bubble, or clear, where the game's own line shows through under the
-     * Arabic (the menu translation the game videos show).
+     * How a pill is filled: [PILL_DARK] (the dark bubble), [PILL_CLEAR] (no box: the game's own line
+     * shows through under the Arabic), or [PILL_AUTO], which draws a spoken line as a dark bar and
+     * everything else clear, as the game videos show it.
      */
-    var pillClear: Boolean
-        get() = p.getBoolean("pill_clear", false)
-        set(v) = p.edit().putBoolean("pill_clear", v).apply()
+    var pillFill: String
+        get() = p.getString("pill_fill", PILL_DARK)?.takeIf { it in FILLS } ?: PILL_DARK
+        set(v) = p.edit().putString("pill_fill", v).apply()
 
     /** The border to draw on a translation pill now (nothing while the border is off). */
     val pillBorder: Int
