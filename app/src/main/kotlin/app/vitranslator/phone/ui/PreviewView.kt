@@ -16,7 +16,6 @@ import android.view.View
 import app.vitranslator.phone.PillBorder
 import app.vitranslator.phone.Prefs
 import org.json.JSONObject
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -278,34 +277,36 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
                 content.left + label.right * content.width(),
                 content.top + label.bottom * content.height(),
             )
-            if (anchor.height() <= 0f) continue
+            if (anchor.width() <= 0f || anchor.height() <= 0f) continue
+            // the pill is the line's own box, as the game drew it: it covers the English it replaces,
+            // and no wider than that line
+            val boxWidth = minOf(anchor.width(), width.toFloat())
+            val left = anchor.centerX().let { (it - boxWidth / 2f).coerceIn(0f, (width - boxWidth).coerceAtLeast(0f)) }
+            val sidePad = minOf(horizontalPad, boxWidth * 0.05f)
             val verticalPad = minOf(maxVerticalPad, anchor.height() * 0.1f)
+            val textWidth = (boxWidth - 2 * sidePad).coerceAtLeast(1f).toInt()
             val availableTextHeight = (anchor.height() - 2 * verticalPad).coerceAtLeast(1f)
-            val maxTextWidth = (width - 2 * horizontalPad).coerceAtLeast(1f)
             // the line's own height sets the size, in steps: the few pixels a box rises or falls
             // between two reads must not resize the text, which reads as the pill breathing
             val sizeStep = max(2f, height * 0.006f)
-            paint.textSize = ((anchor.height() / sizeStep).roundToInt() * sizeStep).coerceAtLeast(1f)
-            fun makeLayout(textWidth: Int) =
-                StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, textWidth)
+            val lineSize = ((anchor.height() / sizeStep).roundToInt() * sizeStep).coerceAtLeast(1f)
+            val smallest = lineSize * 0.6f
+            paint.textSize = lineSize
+            fun makeLayout(w: Int) =
+                StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, w)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
                     .setTextDirection(if (rtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
                     .build()
             var attempt = 0
-            while (attempt < 3) {
-                val measuredWidth = ceil(paint.measureText(label.text)).toFloat()
-                    .coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
-                val measuredLayout = makeLayout(measuredWidth)
-                if (measuredLayout.height <= availableTextHeight) break
-                paint.textSize = (paint.textSize * availableTextHeight / measuredLayout.height).coerceAtLeast(1f)
+            var layout = makeLayout(textWidth)
+            // a translation that does not fit the line shrinks a little, then takes the extra height
+            // rather than growing sideways into the neighbours' lines
+            while (layout.height > availableTextHeight && paint.textSize > smallest && attempt < 3) {
+                paint.textSize = (paint.textSize * 0.85f).coerceAtLeast(smallest)
+                layout = makeLayout(textWidth)
                 attempt++
             }
-            val textWidth = ceil(paint.measureText(label.text)).toFloat()
-                .coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
-            val layout = makeLayout(textWidth)
-            val boxWidth = minOf(width.toFloat(), max(anchor.width(), textWidth + 2 * horizontalPad))
             val boxHeight = max(anchor.height(), layout.height + 2 * verticalPad)
-            val left = (anchor.centerX() - boxWidth / 2f).coerceIn(0f, width - boxWidth)
             val top = (anchor.centerY() - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
             c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
             val borderInset = if (drawBorder) border.strokeWidth / 2f else 0f
@@ -321,7 +322,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
                 )
             }
             c.save()
-            c.translate(left + horizontalPad, top + (boxHeight - layout.height) / 2f)
+            c.translate(left + sidePad, top + (boxHeight - layout.height) / 2f)
             layout.draw(c)
             c.restore()
         }
