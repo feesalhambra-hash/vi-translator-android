@@ -106,6 +106,14 @@ class Prefs(ctx: Context) {
         get() = p.getInt("pill_border_color", PillBorder.DEFAULT).takeIf { it in PillBorder.COLORS } ?: PillBorder.DEFAULT
         set(v) = p.edit().putInt("pill_border_color", v).apply()
 
+    /**
+     * The pill's fill: the dark bubble, or clear, where the game's own line shows through under the
+     * Arabic (the menu translation the game videos show).
+     */
+    var pillClear: Boolean
+        get() = p.getBoolean("pill_clear", false)
+        set(v) = p.edit().putBoolean("pill_clear", v).apply()
+
     /** The border to draw on a translation pill now (nothing while the border is off). */
     val pillBorder: Int
         get() = PillBorder.of(pillBorderEnabled, pillBorderColor)

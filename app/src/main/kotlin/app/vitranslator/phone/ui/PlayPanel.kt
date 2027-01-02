@@ -336,10 +336,16 @@ class PlayPanel(h: Host) : Panel(h) {
             setPadding(k.dp(14), k.dp(6), k.dp(14), k.dp(6))
         }
         val chips = ArrayList<Pair<View, Int>>()
+        val fills = ArrayList<Pair<View, Boolean>>()
         fun paint() {
-            sample.background = k.round(PillBorder.BACKGROUND, 999, prefs.pillBorder.takeIf { it != 0 }, 1.5)
+            sample.background = if (prefs.pillClear) null else k.round(PillBorder.BACKGROUND, 999, prefs.pillBorder.takeIf { it != 0 }, 1.5)
+            sample.setShadowLayer(if (prefs.pillClear) k.dp(3).toFloat() else 0f, 0f, 0f, Color.BLACK)
             for ((chip, color) in chips) {
                 val on = prefs.pillBorderColor == color
+                chip.background = k.round(k.panel2, 999, if (on) k.accentUi else k.line, if (on) 2 else 1)
+            }
+            for ((chip, clear) in fills) {
+                val on = prefs.pillClear == clear
                 chip.background = k.round(k.panel2, 999, if (on) k.accentUi else k.line, if (on) 2 else 1)
             }
         }
@@ -379,6 +385,25 @@ class PlayPanel(h: Host) : Panel(h) {
                 addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = k.dp(8) })
             }
         }
+        val fillStrip = LinearLayout(h.act).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((clear, name) in listOf(false to "Dark", true to "Clear")) {
+            val swatch = View(h.act).apply {
+                background = if (clear) k.round(k.panel, 999, k.muted, 1) else k.round(PillBorder.BACKGROUND, 999)
+                layoutParams = LinearLayout.LayoutParams(k.dp(12), k.dp(12))
+            }
+            val chip = k.row(swatch, k.text(T(name), k.base - 2f, k.text, k.bold), gap = 7).apply {
+                minimumHeight = k.dp(38)
+                setPadding(k.dp(12), k.dp(7), k.dp(12), k.dp(7))
+                isClickable = true
+            }
+            fills.add(chip to clear)
+            chip.setOnClickListener {
+                prefs.pillClear = clear
+                paint()
+                applyPillBorder()
+            }
+            fillStrip.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = k.dp(8) })
+        }
         paint()
         return k.column(
             k.row(
@@ -395,6 +420,9 @@ class PlayPanel(h: Host) : Panel(h) {
                 addView(strip)
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
             },
+            k.text(T("Pill fill: dark, or clear so the game's own line shows through."), k.base - 1.5f, k.muted)
+                .apply { setPadding(0, k.dp(10), 0, k.dp(6)) },
+            fillStrip,
         ).apply {
             background = k.round(k.panel, 22, k.line)
             setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
@@ -403,9 +431,12 @@ class PlayPanel(h: Host) : Panel(h) {
 
     /** The pills' border as the user chose it now (see-through while it's off). */
     private fun applyPillBorder() {
-        val border = Prefs(h.act).pillBorder
+        val prefs = Prefs(h.act)
+        val border = prefs.pillBorder
         preview.pillBorderColor = border
+        preview.pillClear = prefs.pillClear
         full?.pillBorderColor = border
+        full?.pillClear = prefs.pillClear
     }
 
     /**
@@ -675,6 +706,7 @@ class PlayPanel(h: Host) : Panel(h) {
         preview.translationLabels = arLabels
         preview.drawTranslationLabels = on
         preview.pillBorderColor = Prefs(h.act).pillBorder
+        preview.pillClear = Prefs(h.act).pillClear
         preview.visibility = View.VISIBLE
         preview.invalidate()
         full?.translationAspectRatio = arAspect
@@ -683,6 +715,7 @@ class PlayPanel(h: Host) : Panel(h) {
         full?.translationLabels = arLabels
         full?.drawTranslationLabels = on
         full?.pillBorderColor = Prefs(h.act).pillBorder
+        full?.pillClear = Prefs(h.act).pillClear
         full?.invalidate()
     }
 
@@ -1061,6 +1094,7 @@ class PlayPanel(h: Host) : Panel(h) {
             translationFillCenter = cameraOverlayActive
             translationStretch = !cameraOverlayActive
             pillBorderColor = Prefs(h.act).pillBorder
+            pillClear = Prefs(h.act).pillClear
             overVideo = true
             transparent = cameraFullscreen
         }

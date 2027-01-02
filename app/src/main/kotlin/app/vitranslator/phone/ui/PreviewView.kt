@@ -88,6 +88,13 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             invalidate()
         }
     var drawTranslationLabels = false
+
+    /** No box behind the translation: the game's own line shows through, outlined to stay readable. */
+    var pillClear = false
+        set(v) {
+            field = v
+            invalidate()
+        }
         set(v) {
             field = v
             invalidate()
@@ -308,7 +315,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             }
             val boxHeight = max(anchor.height(), layout.height + 2 * verticalPad)
             val top = (anchor.centerY() - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
-            c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
+            if (!pillClear) c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
             val borderInset = if (drawBorder) border.strokeWidth / 2f else 0f
             if (drawBorder) {
                 c.drawRoundRect(
@@ -323,6 +330,15 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             }
             c.save()
             c.translate(left + sidePad, top + (boxHeight - layout.height) / 2f)
+            if (pillClear) {
+                // (no box to read against: the text carries its own dark edge instead)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = max(2f, paint.textSize * 0.09f)
+                paint.color = Color.argb(204, 0, 0, 0)
+                layout.draw(c)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.WHITE
+            }
             layout.draw(c)
             c.restore()
         }
