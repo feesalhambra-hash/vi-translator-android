@@ -141,6 +141,11 @@ class Prefs(ctx: Context) {
     val pillBorder: Int
         get() = PillBorder.of(pillBorderEnabled, pillBorderColor)
 
+    /** The demo: pre-made lines over a game-like picture, for showing the app without a console. */
+    var demoMode: Boolean
+        get() = p.getBoolean("demo_mode", false)
+        set(v) = p.edit().putBoolean("demo_mode", v).apply()
+
     /**
      * The translation bubbles over the picture, on or off with their own switch: off draws nothing at
      * all over the game, which is also the way to keep the phone from reading pictures for nothing.

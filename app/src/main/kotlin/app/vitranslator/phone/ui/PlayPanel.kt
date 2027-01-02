@@ -113,6 +113,16 @@ class PlayPanel(h: Host) : Panel(h) {
     /** lines older than this were cleared from the list (clear) */
     private var clearedAt = 0L
 
+    /** the demo: which scene it is on, and the beat that brings the next one */
+    private val demoSource = Demo()
+    private var demoScene = 0
+    private val demoBeat = Runnable {
+        if (!Prefs(h.act).demoMode) return@Runnable
+        demoScene = (demoScene + 1) % Demo.count
+        demoApply()
+        preview.postDelayed(demoBeat, DEMO_BEAT_MS)
+    }
+
     /** the picture full screen, while open: its translations follow the preview's */
     private var full: PreviewView? = null
 
@@ -282,6 +292,14 @@ class PlayPanel(h: Host) : Panel(h) {
             add(card.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
         }
         add(storyCard().apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
+        add(demoCard().apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
+        // (a rebuild with the demo on: its picture and its beat come back with the tab)
+        if (Prefs(h.act).demoMode) {
+            preview.post {
+                demoApply()
+                preview.postDelayed(demoBeat, DEMO_BEAT_MS)
+            }
+        }
         setCardEnabled(borderCard, bubblePrefs.bubbles)
         setCardEnabled(dialogue, bubblePrefs.bubbles)
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
@@ -327,6 +345,79 @@ class PlayPanel(h: Host) : Panel(h) {
             isClickable = true
             setOnClickListener { sw.performClick() }
         }
+    }
+
+    /**
+     * The demo: ready-made lines over a drawn game picture, so every button and every pill shape can be
+     * shown, and filmed, with no console and no stream. The pills are the real ones.
+     */
+    private fun demoCard(): View {
+        val prefs = Prefs(h.act)
+        val on = prefs.demoMode
+        val next = k.button(T("Another scene")) {
+            demoScene = (demoScene + 1) % Demo.count
+            demoApply()
+        }.apply {
+            isEnabled = on
+            alpha = if (on) 1f else 0.5f
+        }
+        return k.column(
+            k.row(
+                k.iconChip(R.drawable.ic_play, k.orange, 36, 18),
+                k.grow(k.text(T("Demo mode"), k.base + 1f, k.text, k.heavy)),
+                k.switch("", on, small = true) { on -> demo(on) },
+                gap = 10,
+            ),
+            k.text(
+                T("Ready-made lines over a game picture: show every button and pill without a console."),
+                k.base - 1.5f,
+                k.muted,
+            ).apply { setPadding(0, k.dp(6), 0, k.dp(10)) },
+            next,
+        ).apply {
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+        }
+    }
+
+    /** The demo on: its picture and its pills, and the beat that brings the next line. */
+    private fun demo(on: Boolean) {
+        Prefs(h.act).demoMode = on
+        preview.removeCallbacks(demoBeat)
+        if (!on) {
+            arLabels = emptyList()
+            preview.translationLabels = emptyList()
+            preview.picture = null
+            preview.invalidate()
+            full?.translationLabels = emptyList()
+            full?.picture = null
+            full?.invalidate()
+            stageMessage()
+        } else {
+            // (the pills are the point of it: show the picture even with the preview switched off)
+            Prefs(h.act).preview = true
+            demoScene %= Demo.count
+            demoApply()
+            preview.postDelayed(demoBeat, DEMO_BEAT_MS)
+        }
+        h.rerender()
+    }
+
+    /** The scene on show: its picture, and the pills the app draws over it. */
+    private fun demoApply() {
+        val picture = demoSource.picture(demoScene)
+        arAspect = Demo.ASPECT
+        arLabels = demoSource.labels(demoScene)
+        preview.picture = picture
+        preview.overVideo = false
+        full?.picture = picture
+        applyArLabels()
+        // (the demo shows the pills whether or not they are switched on for a real game)
+        preview.drawTranslationLabels = true
+        full?.drawTranslationLabels = true
+        preview.invalidate()
+        full?.invalidate()
+        stageMsg.visibility = View.GONE
     }
 
     /**
@@ -770,6 +861,11 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     fun picture(b: Bitmap) {
+        if (Prefs(h.act).demoMode) {
+            // (a real picture takes the demo's place)
+            Prefs(h.act).demoMode = false
+            preview.removeCallbacks(demoBeat)
+        }
         recognizeOverlay(b)
         // (full screen: only it, the Play tab's preview is hidden behind it)
         full?.let {
@@ -1040,6 +1136,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     override fun close() {
+        preview.removeCallbacks(demoBeat)
         fullDialog?.dismiss()
         App.reader?.overlayPreview = null
         overlayOcrGeneration++
@@ -1117,6 +1214,7 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     private companion object {
+        const val DEMO_BEAT_MS = 4000L
         const val OVERLAY_OCR_INTERVAL_MS = 650L
         const val OVERLAY_OCR_MAX_WIDTH = 960
     }

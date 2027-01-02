@@ -72,6 +72,9 @@ object T {
         "Share" to "مشاركة",
         "Send with" to "إرسال بواسطة",
         "Clear story" to "مسح القصة",
+        "Demo mode" to "وضع العرض التجريبي",
+        "Ready-made lines over a game picture: show every button and pill without a console." to "أسطر جاهزة فوق صورة لعبة: اعرض كل زر وكل شكل صندوق بدون بلايستيشن.",
+        "Another scene" to "مشهد آخر",
     )
 
     operator fun invoke(en: String, vararg vars: Pair<String, Any?>): String {
