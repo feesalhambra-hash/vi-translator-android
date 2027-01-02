@@ -2,6 +2,7 @@ package app.vitranslator.phone.ui
 
 import android.util.Log
 import android.util.LruCache
+import app.vitranslator.phone.read.Dialogue
 import app.vitranslator.phone.read.RecognizedTextBlock
 import app.vitranslator.phone.run.LiveCameraTranslator
 import app.vitranslator.phone.run.MlTranslate
@@ -17,12 +18,15 @@ import java.util.concurrent.RejectedExecutionException
  *
  * A block is translated once and kept, so a line read again costs nothing: on the device when it can
  * (offline, as the core's "local" service), else online with the user's DeepL key or Google.
- * [shown] gets the pills and the picture's aspect ratio, on the main thread, whenever they change.
+ * [dialogueOnly] picks the game's spoken lines out of the picture and leaves its HUD and menus alone
+ * (see [Dialogue]). [shown] gets the pills and the picture's aspect ratio, on the main thread,
+ * whenever they change.
  */
 class ArOverlay(
     private val post: (() -> Unit) -> Unit,
     private val language: () -> String,
     private val deeplKey: () -> String,
+    private val dialogueOnly: () -> Boolean,
     private val shown: (List<PreviewView.TranslationLabel>, Float) -> Unit,
 ) {
     private val cache = LruCache<String, String>(CACHE_SIZE)
@@ -38,10 +42,11 @@ class ArOverlay(
 
     /** The text blocks of the newest picture read (main thread). */
     fun read(blocks: List<RecognizedTextBlock>, width: Int, height: Int) {
-        this.blocks = blocks
+        val picked = if (dialogueOnly()) Dialogue.subtitles(blocks, width, height) else blocks
+        this.blocks = picked
         this.width = width
         this.height = height
-        for (block in blocks) request(block.text.trim())
+        for (block in picked) request(block.text.trim())
         publish()
     }
 

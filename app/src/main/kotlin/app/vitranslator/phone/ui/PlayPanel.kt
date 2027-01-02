@@ -98,6 +98,7 @@ class PlayPanel(h: Host) : Panel(h) {
         post = { task -> h.ui { task() } },
         language = { cfg.str("target_lang", "ar") },
         deeplKey = { cfg.str("deepl_key").trim() },
+        dialogueOnly = { Prefs(h.act).dialogueOnly },
         shown = { labels, aspect -> arShown(labels, aspect) },
     )
     private var arLabels = emptyList<PreviewView.TranslationLabel>()
@@ -257,6 +258,9 @@ class PlayPanel(h: Host) : Panel(h) {
         add(pillBorderCard().apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
         })
+        add(dialogueCard().apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
+        })
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
 
         // ---- live translations
@@ -384,6 +388,39 @@ class PlayPanel(h: Host) : Panel(h) {
         preview.pillBorderColor = border
         full?.pillBorderColor = border
     }
+
+    /**
+     * What the pills carry: the game's spoken lines alone (the subtitles near the bottom, one pill per
+     * subtitle), or every line on the picture, its HUD and menus too.
+     */
+    private fun dialogueCard(): View {
+        val prefs = Prefs(h.act)
+        val hint = k.text(dialogueHint(prefs.dialogueOnly), k.base - 1.5f, k.muted)
+        lateinit var toggle: SwitchRow
+        toggle = k.switch("", prefs.dialogueOnly, small = true) { on ->
+            prefs.dialogueOnly = on
+            hint.text = dialogueHint(on)
+        }.apply { contentDescription = T("Dialogue only") }
+        return k.column(
+            k.row(
+                k.iconChip(R.drawable.ic_translator, k.accentUi, 36, 18),
+                k.grow(k.text(T("Dialogue only"), k.base + 1f, k.text, k.heavy)),
+                toggle,
+                gap = 10,
+            ),
+            hint.apply { setPadding(0, k.dp(6), 0, 0) },
+        ).apply {
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+            isClickable = true
+            setOnClickListener { toggle.performClick() }
+        }
+    }
+
+    private fun dialogueHint(on: Boolean): String = T(
+        if (on) "Only the game's spoken lines, near the bottom: HUD, menus and objectives stay as they are."
+        else "Every line on the picture: HUD, menus and objectives too.",
+    )
 
     /** Send only the neon frame's rectangle to the OCR/translation core. */
     private fun syncReadingFrame(x: Float, y: Float, w: Float, height: Float) {

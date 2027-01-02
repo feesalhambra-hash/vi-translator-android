@@ -110,6 +110,14 @@ class Prefs(ctx: Context) {
     val pillBorder: Int
         get() = PillBorder.of(pillBorderEnabled, pillBorderColor)
 
+    /**
+     * The AR pills carry the game's dialogue only (the spoken lines near the bottom), not its HUD and
+     * menus: on by default, as the pills are meant to read the story, and off shows every line.
+     */
+    var dialogueOnly: Boolean
+        get() = p.getBoolean("dialogue_only", true)
+        set(v) = p.edit().putBoolean("dialogue_only", v).apply()
+
     /** the screen last left: one of the bottom bar's (home, translator, source, show, more) or More's (profile, areas, pages, snapshot) */
     var lastScreen: String
         get() = p.getString("screen", "home") ?: "home"
