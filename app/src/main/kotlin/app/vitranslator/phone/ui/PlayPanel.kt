@@ -345,7 +345,7 @@ class PlayPanel(h: Host) : Panel(h) {
             k.row(
                 k.iconChip(R.drawable.ic_pages, k.accentUi, 36, 18),
                 k.grow(k.text(T("Story"), k.base + 1f, k.text, k.heavy)),
-                k.link(T("Clear")) { Story.clear(h.act); paint() },
+                k.link(T("Clear story")) { Story.clear(h.act); paint() },
                 gap = 10,
             ),
             k.text(T("Where you stopped: the lines of this game, kept on the phone."), k.base - 1.5f, k.muted)

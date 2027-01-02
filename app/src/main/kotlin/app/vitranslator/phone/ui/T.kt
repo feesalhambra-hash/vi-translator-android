@@ -46,8 +46,36 @@ object T {
         }
     }
 
+    /**
+     * The words this app added and the core's dictionaries may not carry yet, in Arabic: the core wins
+     * wherever it has the phrase.
+     */
+    private val own = mapOf(
+        "Pill border" to "حد الصندوق",
+        "Off: a clean borderless dark pill. Pick a colour to show it." to "مغلق: صندوق داكن بلا حدود. اختر لوناً لإظهاره.",
+        "Neon Blue" to "أزرق نيون",
+        "Green" to "أخضر",
+        "White" to "أبيض",
+        "Yellow" to "أصفر",
+        "{name} pill border" to "حد الصندوق {name}",
+        "Pill fill: dark, clear, or Auto (spoken lines dark, menus clear)." to "تعبئة الصندوق: داكن، بلا صندوق، أو تلقائي (الحوار داكن والقوائم بلا صندوق).",
+        "Dark" to "داكن",
+        "Clear" to "بلا صندوق",
+        "Auto" to "تلقائي",
+        "Pill opacity" to "شفافية الصندوق",
+        "Story" to "القصة",
+        "Where you stopped: the lines of this game, kept on the phone." to "من حيث توقفت: أسطر هذه اللعبة محفوظة في الجوال.",
+        "Nothing read yet: start translating and the lines gather here." to "لم يُقرأ شيء بعد: ابدأ الترجمة وستُجمع الأسطر هنا.",
+        "Story recap" to "ملخص القصة",
+        "Report a translation" to "الإبلاغ عن ترجمة",
+        "Which line reads wrong?" to "أي سطر ترجمته خاطئة؟",
+        "Share" to "مشاركة",
+        "Send with" to "إرسال بواسطة",
+        "Clear story" to "مسح القصة",
+    )
+
     operator fun invoke(en: String, vararg vars: Pair<String, Any?>): String {
-        var s = dict[en] ?: en
+        var s = dict[en] ?: own.takeIf { code == "ar" }?.get(en) ?: en
         for ((k, v) in vars) s = s.replace("{$k}", v.toString())
         return s
     }
