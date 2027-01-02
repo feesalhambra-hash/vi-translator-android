@@ -2,8 +2,49 @@ package app.vitranslator.phone
 
 import android.content.Context
 
+/**
+ * The translation pills' look: the dark rounded bubble a translated line is drawn in, and the border
+ * around it. The border is off by default (a clean borderless pill), and its colour is the user's
+ * pick from [COLORS].
+ */
+object PillBorder {
+    /** the pill's fill: near-black, a little see-through */
+    val BACKGROUND = 0xD9000000.toInt()
+
+    val NEON_BLUE = 0xFF00E5FF.toInt()
+    val GREEN = 0xFF76FF03.toInt()
+    val WHITE = 0xFFFFFFFF.toInt()
+    val YELLOW = 0xFFFFD600.toInt()
+
+    /** the colours offered, in the order the settings show them */
+    val COLORS = listOf(NEON_BLUE, GREEN, WHITE, YELLOW)
+
+    /** the colour a new install starts with once the border is turned on */
+    val DEFAULT = GREEN
+
+    /** The border to draw: [color] while it's on, nothing (see-through) while it's off. */
+    fun of(on: Boolean, color: Int): Int = if (on) color else 0
+
+    /** The pill's fill at [opacity] percent: the dark bubble, more see-through the lighter it is. */
+    fun fill(opacity: Int): Int = (opacity.coerceIn(0, 100) * 255 / 100 shl 24) or 0x000000
+}
+
 /** The user's choices, kept across runs. */
 class Prefs(ctx: Context) {
+    companion object {
+        /** the pill as the dark bubble */
+        const val PILL_DARK = "dark"
+
+        /** the pill with no box, the game's own line showing through */
+        const val PILL_CLEAR = "clear"
+
+        /** spoken lines as the dark bar, everything else clear */
+        const val PILL_AUTO = "auto"
+
+        /** the fills offered, in the order the settings show them */
+        val FILLS = listOf(PILL_DARK, PILL_CLEAR, PILL_AUTO)
+    }
+
     private val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
     /** "ps5", "xbox", "card" or "camera" ("" until chosen) */
@@ -72,10 +113,54 @@ class Prefs(ctx: Context) {
         p.edit().putString("button_color_$button", color).apply()
     }
 
-    /** The border around live translation pills; neon green preserves the original appearance. */
+    /** The border around live translation pills: off by default, a clean borderless dark pill. */
+    var pillBorderEnabled: Boolean
+        get() = p.getBoolean("pill_border_enabled", false)
+        set(v) = p.edit().putBoolean("pill_border_enabled", v).apply()
+
+    /** The border's colour, one of [PillBorder.COLORS] (anything else reads as [PillBorder.DEFAULT]). */
     var pillBorderColor: Int
-        get() = p.getInt("pill_border_color", 0xFFA8E063.toInt())
+        get() = p.getInt("pill_border_color", PillBorder.DEFAULT).takeIf { it in PillBorder.COLORS } ?: PillBorder.DEFAULT
         set(v) = p.edit().putInt("pill_border_color", v).apply()
+
+    /**
+     * How a pill is filled: [PILL_DARK] (the dark bubble), [PILL_CLEAR] (no box: the game's own line
+     * shows through under the Arabic), or [PILL_AUTO], which draws a spoken line as a dark bar and
+     * everything else clear, as the game videos show it.
+     */
+    var pillFill: String
+        get() = p.getString("pill_fill", PILL_DARK)?.takeIf { it in FILLS } ?: PILL_DARK
+        set(v) = p.edit().putString("pill_fill", v).apply()
+
+    /** How solid the pill's fill is, in percent: 100 hides the line, and lower shows more of it. */
+    var pillOpacity: Int
+        get() = p.getInt("pill_opacity", 85).coerceIn(10, 100)
+        set(v) = p.edit().putInt("pill_opacity", v.coerceIn(10, 100)).apply()
+
+    /** The border to draw on a translation pill now (nothing while the border is off). */
+    val pillBorder: Int
+        get() = PillBorder.of(pillBorderEnabled, pillBorderColor)
+
+    /** The demo: pre-made lines over a game-like picture, for showing the app without a console. */
+    var demoMode: Boolean
+        get() = p.getBoolean("demo_mode", false)
+        set(v) = p.edit().putBoolean("demo_mode", v).apply()
+
+    /**
+     * The translation bubbles over the picture, on or off with their own switch: off draws nothing at
+     * all over the game, which is also the way to keep the phone from reading pictures for nothing.
+     */
+    var bubbles: Boolean
+        get() = p.getBoolean("translation_bubbles", true)
+        set(v) = p.edit().putBoolean("translation_bubbles", v).apply()
+
+    /**
+     * The AR pills carry the game's dialogue only (the spoken lines near the bottom), not its HUD and
+     * menus: on by default, as the pills are meant to read the story, and off shows every line.
+     */
+    var dialogueOnly: Boolean
+        get() = p.getBoolean("dialogue_only", true)
+        set(v) = p.edit().putBoolean("dialogue_only", v).apply()
 
     /** the screen last left: one of the bottom bar's (home, translator, source, show, more) or More's (profile, areas, pages, snapshot) */
     var lastScreen: String

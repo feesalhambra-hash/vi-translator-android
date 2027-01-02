@@ -10,6 +10,33 @@
 
 ---
 
+## What it looks like
+
+<p align="center">
+  <img src="docs/screenshots/overlay-promo.png" alt="Arabic translation pills over a game, and the Play tab's controls" width="920" />
+</p>
+
+**The Arabic sits where the line is, not in a box at the bottom of the screen.** Each line the app
+reads becomes a dark rounded pill in that line's own place, sized to the game's own text, so the eye
+never leaves the picture. The same painting is used for the live camera, a capture card, PS Remote
+Play, and a stream.
+
+| Before: one box at the bottom | After: a pill on each line |
+| --- | --- |
+| <img src="docs/screenshots/overlay-before-after.png" alt="The fixed box at the bottom" width="440" /> | <img src="docs/screenshots/overlay-gta.png" alt="Pills over each line" width="440" /> |
+
+What the Play tab lets you change while playing:
+
+- **Pill border:** off (a clean dark pill, `#D9000000`) or neon blue `#00E5FF`, green `#76FF03`,
+  white `#FFFFFF`, yellow `#FFD600`.
+- **Fill:** dark, no box, or automatic (a spoken line is a dark bar, a menu or an objective is bare
+  text).
+- **Opacity:** 10% to 100%, for how much of the game's own line shows through.
+- **Story recap:** every line read is kept on the phone (English and Arabic) with a share, and the
+  last ten can be picked to report a wrong translation.
+- **Demo mode:** ready-made lines over a drawn game picture, so the buttons and the pills can be
+  shown, and filmed, with no console.
+
 ## What it does
 
 The phone reads the game from your console over the home network, and translates its subtitles and

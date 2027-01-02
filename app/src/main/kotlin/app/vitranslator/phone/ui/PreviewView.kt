@@ -13,10 +13,11 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
+import app.vitranslator.phone.PillBorder
 import app.vitranslator.phone.Prefs
 import org.json.JSONObject
-import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * The game picture (16:9), as the desktop's preview, with the latest translation of each area where
@@ -29,7 +30,8 @@ import kotlin.math.max
  */
 @SuppressLint("ViewConstructor")
 class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
-    var pillBorderColor: Int = Prefs(k.ctx).pillBorderColor
+    /** the border around the translation pills, as the user chose it (nothing when it's off) */
+    var pillBorderColor: Int = Prefs(k.ctx).pillBorder
         set(v) {
             field = v
             invalidate()
@@ -41,6 +43,8 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val top: Float,
         val right: Float,
         val bottom: Float,
+        /** a spoken line (a subtitle or a dialogue line), not a menu or a sign */
+        val subtitle: Boolean = false,
     )
 
     var picture: Bitmap? = null
@@ -86,10 +90,21 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             invalidate()
         }
     var drawTranslationLabels = false
+
+    /** How to fill a pill: [Prefs.PILL_DARK], [Prefs.PILL_CLEAR], or [Prefs.PILL_AUTO]. */
+    var pillFill = Prefs.PILL_DARK
         set(v) {
             field = v
             invalidate()
         }
+
+    /** How solid the dark pill is, in percent. */
+    var pillOpacity = 85
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     /** Source image ratio, used to map labels through the preview's center crop or letterboxing. */
     var translationAspectRatio = 0f
         set(v) {
@@ -97,6 +112,12 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             invalidate()
         }
     var translationFillCenter = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+    /** The labels' fractions are of the whole view: a stream's video, stretched to fill it. */
+    var translationStretch = false
         set(v) {
             field = v
             invalidate()
@@ -230,7 +251,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val maxVerticalPad = k.dp(4).toFloat()
         val corner = k.dp(7).toFloat()
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xD9000000.toInt()
+            color = PillBorder.fill(pillOpacity)
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pillBorderColor
@@ -240,7 +261,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val drawBorder = Color.alpha(pillBorderColor) != 0
         val content = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val aspect = translationAspectRatio
-        if (aspect > 0f && width > 0 && height > 0) {
+        if (aspect > 0f && width > 0 && height > 0 && !translationStretch) {
             if (translationFillCenter) {
                 if (width.toFloat() / height > aspect) {
                     content.top = (height - width / aspect) / 2f
@@ -269,33 +290,46 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
                 content.left + label.right * content.width(),
                 content.top + label.bottom * content.height(),
             )
-            if (anchor.height() <= 0f) continue
+            if (anchor.width() <= 0f || anchor.height() <= 0f) continue
+            // the pill is the line's own box, as the game drew it: it covers the English it replaces,
+            // and no wider than that line
+            val boxWidth = minOf(anchor.width(), width.toFloat())
+            val left = anchor.centerX().let { (it - boxWidth / 2f).coerceIn(0f, (width - boxWidth).coerceAtLeast(0f)) }
+            val sidePad = minOf(horizontalPad, boxWidth * 0.05f)
             val verticalPad = minOf(maxVerticalPad, anchor.height() * 0.1f)
+            val textWidth = (boxWidth - 2 * sidePad).coerceAtLeast(1f).toInt()
             val availableTextHeight = (anchor.height() - 2 * verticalPad).coerceAtLeast(1f)
-            val maxTextWidth = (width - 2 * horizontalPad).coerceAtLeast(1f)
-            paint.textSize = anchor.height().coerceAtLeast(1f)
-            fun makeLayout(textWidth: Int) =
-                StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, textWidth)
+            // the line's own height sets the size, in steps: the few pixels a box rises or falls
+            // between two reads must not resize the text, which reads as the pill breathing
+            // (the line's box carries its leading: set a little under it, the text reads the size of
+            // the English the pill covers instead of a size taller than it)
+            val sizeStep = max(2f, height * 0.006f)
+            val lineSize = ((anchor.height() * TEXT_OF_LINE / sizeStep).roundToInt() * sizeStep)
+                .coerceAtLeast(1f)
+            val smallest = lineSize * 0.6f
+            paint.textSize = lineSize
+            fun makeLayout(w: Int) =
+                StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, w)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
                     .setTextDirection(if (rtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
                     .build()
             var attempt = 0
-            while (attempt < 3) {
-                val measuredWidth = ceil(paint.measureText(label.text)).toFloat()
-                    .coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
-                val measuredLayout = makeLayout(measuredWidth)
-                if (measuredLayout.height <= availableTextHeight) break
-                paint.textSize = (paint.textSize * availableTextHeight / measuredLayout.height).coerceAtLeast(1f)
+            var layout = makeLayout(textWidth)
+            // a translation that does not fit the line shrinks a little, then takes the extra height
+            // rather than growing sideways into the neighbours' lines
+            while (layout.height > availableTextHeight && paint.textSize > smallest && attempt < 3) {
+                paint.textSize = (paint.textSize * 0.85f).coerceAtLeast(smallest)
+                layout = makeLayout(textWidth)
                 attempt++
             }
-            val textWidth = ceil(paint.measureText(label.text)).toFloat()
-                .coerceAtMost(maxTextWidth).toInt().coerceAtLeast(1)
-            val layout = makeLayout(textWidth)
-            val boxWidth = minOf(width.toFloat(), max(anchor.width(), textWidth + 2 * horizontalPad))
             val boxHeight = max(anchor.height(), layout.height + 2 * verticalPad)
-            val left = (anchor.centerX() - boxWidth / 2f).coerceIn(0f, width - boxWidth)
             val top = (anchor.centerY() - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
-            c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
+            val clear = when (pillFill) {
+                Prefs.PILL_CLEAR -> true
+                Prefs.PILL_AUTO -> !label.subtitle
+                else -> false
+            }
+            if (!clear) c.drawRoundRect(left, top, left + boxWidth, top + boxHeight, corner, corner, background)
             val borderInset = if (drawBorder) border.strokeWidth / 2f else 0f
             if (drawBorder) {
                 c.drawRoundRect(
@@ -309,7 +343,16 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
                 )
             }
             c.save()
-            c.translate(left + horizontalPad, top + (boxHeight - layout.height) / 2f)
+            c.translate(left + sidePad, top + (boxHeight - layout.height) / 2f)
+            if (clear) {
+                // (no box to read against: the text carries its own dark edge instead)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = max(2f, paint.textSize * 0.09f)
+                paint.color = Color.argb(204, 0, 0, 0)
+                layout.draw(c)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.WHITE
+            }
             layout.draw(c)
             c.restore()
         }
@@ -502,6 +545,9 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
 
         /** how often a preview over a video surface looks whether the video started or stopped */
         const val VIDEO_CHECK_MS = 400L
+
+        /** how much of a line's box the pill's text takes: the rest is the line's leading */
+        const val TEXT_OF_LINE = 0.82f
 
         /**
          * Where the translation is drawn for an area (the desktop's common.js rectFor, the same

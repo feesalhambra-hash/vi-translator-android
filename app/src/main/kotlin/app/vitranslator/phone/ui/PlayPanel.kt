@@ -9,29 +9,28 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
-import android.graphics.RectF
-import android.util.LruCache
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.vitranslator.phone.App
+import app.vitranslator.phone.PillBorder
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
 import app.vitranslator.phone.core.Line
 import app.vitranslator.phone.ps.Ps5
 import app.vitranslator.phone.ps.VideoOut
 import app.vitranslator.phone.ps.chiaki.Chiaki
-import app.vitranslator.phone.read.RecognizedTextBlock
 import app.vitranslator.phone.read.Reader
+import app.vitranslator.phone.read.RecognizedTextBlock
+import app.vitranslator.phone.read.Story
 import app.vitranslator.phone.run.Live
-import app.vitranslator.phone.run.LiveCameraTranslator
 import app.vitranslator.phone.run.TranslateService
 import app.vitranslator.phone.xbox.XboxActivity
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -86,40 +85,44 @@ class PlayPanel(h: Host) : Panel(h) {
     private val paused: TextView
     private var langs = App.core.languages()
     private data class CachedLineView(val root: View, val original: TextView, val translation: TextView)
-    private data class CachedOverlayLabel(
-        val text: String,
-        val left: Float,
-        val top: Float,
-        val right: Float,
-        val bottom: Float,
-    )
     private val lineViews = LinkedHashMap<Long, CachedLineView>()
-    private val overlayLabelCache = LruCache<String, CachedOverlayLabel>(128)
     private val overlayOcr = Executors.newSingleThreadExecutor { task ->
         Thread(task, "preview-overlay-ocr").apply { isDaemon = true }
     }
     @Volatile private var overlayOcrAt = 0L
     @Volatile private var overlayOcrGeneration = 0L
-    @Volatile private var overlayBlocks: List<RecognizedTextBlock> = emptyList()
-    @Volatile private var overlayImageWidth = 0
-    @Volatile private var overlayImageHeight = 0
     private data class OverlayOcrFrame(val bitmap: Bitmap, val recycle: Boolean, val generation: Long)
     private val pendingOverlayOcr = AtomicReference<OverlayOcrFrame?>()
     private val overlayOcrRunning = AtomicBoolean(false)
-    private val cameraTranslations = LruCache<String, String>(128)
-    private val cameraTranslationsInFlight = ConcurrentHashMap.newKeySet<String>()
-    private val cameraTranslationExecutor = Executors.newFixedThreadPool(3) { task ->
-        Thread(task, "camera-overlay-translate").apply { isDaemon = true }
-    }
+
+    /** the AR pills over the picture: the camera's and every stream's translations, drawn alike */
+    private val ar = ArOverlay(
+        post = { task -> h.ui { task() } },
+        language = { cfg.str("target_lang", "ar") },
+        deeplKey = { cfg.str("deepl_key").trim() },
+        dialogueOnly = { Prefs(h.act).dialogueOnly },
+        live = { liveTranslations() },
+        shown = { labels, aspect -> arShown(labels, aspect) },
+        onTranslated = { en, ar -> Story.add(h.act, en, ar) },
+    )
+    private var arLabels = emptyList<PreviewView.TranslationLabel>()
+    private var arAspect = 0f
+
+    /** the camera's preview is the picture (its own OCR runs on its frames) */
     @Volatile private var cameraOverlayActive = false
-    private var cameraOverlayBlocks = emptyList<RecognizedTextBlock>()
-    private var cameraOverlayLabels = emptyList<PreviewView.TranslationLabel>()
-    private var cameraOverlayAspectRatio = 0f
-    private var cameraOverlayWidth = 0
-    private var cameraOverlayHeight = 0
 
     /** lines older than this were cleared from the list (clear) */
     private var clearedAt = 0L
+
+    /** the demo: which scene it is on, and the beat that brings the next one */
+    private val demoSource = Demo()
+    private var demoScene = 0
+    private val demoBeat: Runnable = Runnable {
+        if (!Prefs(h.act).demoMode) return@Runnable
+        demoScene = (demoScene + 1) % Demo.count
+        demoApply()
+        preview.postDelayed(demoBeat, DEMO_BEAT_MS)
+    }
 
     /** the picture full screen, while open: its translations follow the preview's */
     private var full: PreviewView? = null
@@ -250,6 +253,7 @@ class PlayPanel(h: Host) : Panel(h) {
         }
         val live = toggleCard(R.drawable.ic_translator, T("Live translations"), cfg.bool("live_translations", true)) {
             cfg.put("live_translations", it)
+            if (!it) ar.clear()
             refresh()
         }
         val frame = toggleCard(R.drawable.ic_areas, T("Reading frame"), Prefs(h.act).readingFrameEnabled) {
@@ -266,9 +270,40 @@ class PlayPanel(h: Host) : Panel(h) {
             addView(frame, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(12) })
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(18) }
         })
-        add(pillBorderSelector().apply {
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
-        })
+        // ---- the translation bubbles over the picture, their border, and what they carry
+        val bubblePrefs = Prefs(h.act)
+        val borderCard = pillBorderCard()
+        val dialogue = settingsSwitchCard(
+            icon = R.drawable.ic_translator,
+            title = T("Dialogue only"),
+            on = bubblePrefs.dialogueOnly,
+            hint = ::dialogueHint,
+        ) { on -> bubblePrefs.dialogueOnly = on }
+        val bubbles = settingsSwitchCard(
+            icon = R.drawable.ic_show,
+            title = T("Translation bubbles"),
+            on = bubblePrefs.bubbles,
+            hint = ::bubblesHint,
+        ) { on ->
+            bubblePrefs.bubbles = on
+            applyArLabels()
+            setCardEnabled(borderCard, on)
+            setCardEnabled(dialogue, on)
+        }
+        for (card in listOf(bubbles, borderCard, dialogue)) {
+            add(card.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
+        }
+        add(storyCard().apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
+        add(demoCard().apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
+        // (a rebuild with the demo on: its picture and its beat come back with the tab)
+        if (Prefs(h.act).demoMode) {
+            preview.post {
+                demoApply()
+                preview.postDelayed(demoBeat, DEMO_BEAT_MS)
+            }
+        }
+        setCardEnabled(borderCard, bubblePrefs.bubbles)
+        setCardEnabled(dialogue, bubblePrefs.bubbles)
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
 
         // ---- live translations
@@ -314,55 +349,366 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
-    private fun pillBorderSelector(): View {
+    /**
+     * The demo: ready-made lines over a drawn game picture, so every button and every pill shape can be
+     * shown, and filmed, with no console and no stream. The pills are the real ones.
+     */
+    private fun demoCard(): View {
         val prefs = Prefs(h.act)
-        val options = listOf(
-            "None/Transparent (بدون إطار)" to Color.TRANSPARENT,
-            "Cyan-Blue (#38BDF8)" to Color.rgb(0x38, 0xBD, 0xF8),
-            "Neon-Green (#A8E063)" to Color.rgb(0xA8, 0xE0, 0x63),
-            "Gold (#FACC15)" to Color.rgb(0xFA, 0xCC, 0x15),
-            "Translucent White (#66FFFFFF)" to 0x66FFFFFF,
+        val on = prefs.demoMode
+        val next = k.button(T("Another scene")) {
+            demoScene = (demoScene + 1) % Demo.count
+            demoApply()
+        }.apply {
+            isEnabled = on
+            alpha = if (on) 1f else 0.5f
+        }
+        return k.column(
+            k.row(
+                k.iconChip(R.drawable.ic_play, k.orange, 36, 18),
+                k.grow(k.text(T("Demo mode"), k.base + 1f, k.text, k.heavy)),
+                k.switch("", on, small = true) { on -> demo(on) },
+                gap = 10,
+            ),
+            k.text(
+                T("Ready-made lines over a game picture: show every button and pill without a console."),
+                k.base - 1.5f,
+                k.muted,
+            ).apply { setPadding(0, k.dp(6), 0, k.dp(10)) },
+            next,
+        ).apply {
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+        }
+    }
+
+    /** The demo on: its picture and its pills, and the beat that brings the next line. */
+    private fun demo(on: Boolean) {
+        Prefs(h.act).demoMode = on
+        preview.removeCallbacks(demoBeat)
+        if (!on) {
+            arLabels = emptyList()
+            preview.translationLabels = emptyList()
+            preview.picture = null
+            preview.invalidate()
+            full?.translationLabels = emptyList()
+            full?.picture = null
+            full?.invalidate()
+            stageMessage()
+        } else {
+            // (the pills are the point of it: show the picture even with the preview switched off)
+            Prefs(h.act).preview = true
+            demoScene %= Demo.count
+            demoApply()
+            preview.postDelayed(demoBeat, DEMO_BEAT_MS)
+        }
+        h.rerender()
+    }
+
+    /** The scene on show: its picture, and the pills the app draws over it. */
+    private fun demoApply() {
+        val picture = demoSource.picture(demoScene)
+        arAspect = Demo.ASPECT
+        arLabels = demoSource.labels(demoScene)
+        preview.picture = picture
+        preview.overVideo = false
+        full?.picture = picture
+        applyArLabels()
+        // (the demo shows the pills whether or not they are switched on for a real game)
+        preview.drawTranslationLabels = true
+        full?.drawTranslationLabels = true
+        preview.invalidate()
+        full?.invalidate()
+        stageMsg.visibility = View.GONE
+    }
+
+    /**
+     * The story so far: the lines that went by, to pick up where the player stopped, and the way back
+     * to us when a line reads wrong (the game, the English and the Arabic it got).
+     */
+    private fun storyCard(): View {
+        val last = k.text("", k.base - 1.5f, k.muted).apply { maxLines = 2 }
+        fun paint() {
+            val lines = Story.lines(h.act)
+            last.text = lines.lastOrNull()?.ar?.takeIf { it.isNotBlank() }
+                ?: T("Nothing read yet: start translating and the lines gather here.")
+        }
+        paint()
+        return k.column(
+            k.row(
+                k.iconChip(R.drawable.ic_pages, k.accentUi, 36, 18),
+                k.grow(k.text(T("Story"), k.base + 1f, k.text, k.heavy)),
+                k.link(T("Clear story")) { Story.clear(h.act); paint() },
+                gap = 10,
+            ),
+            k.text(T("Where you stopped: the lines of this game, kept on the phone."), k.base - 1.5f, k.muted)
+                .apply { setPadding(0, k.dp(6), 0, k.dp(8)) },
+            last,
+            LinearLayout(h.act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
+                addView(k.button(T("Story recap")) { recap() }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(
+                    k.button(T("Report a translation")) { report() },
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = k.dp(10) },
+                )
+            },
+        ).apply {
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+        }
+    }
+
+    /** The lines so far, newest last, with the way to copy or send them. */
+    private fun recap() {
+        val lines = Story.lines(h.act)
+        val text = Story.recap(lines, System.currentTimeMillis())
+        val body = k.text(
+            text.ifEmpty { T("Nothing read yet: start translating and the lines gather here.") },
+            k.base - 1f,
+            k.text,
+        ).apply { setPadding(0, k.dp(10), 0, 0) }
+        val d = k.dialog(
+            k.card(
+                18,
+                k.text(T("Story recap"), k.base + 2f, k.text, k.heavy),
+                android.widget.ScrollView(h.act).apply {
+                    addView(body)
+                    layoutParams = LinearLayout.LayoutParams(-1, k.dp(260)).apply { topMargin = k.dp(8) }
+                },
+                k.button(T("Share")) { share(if (text.isEmpty()) body.text.toString() else text) }
+                    .apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } },
+            ),
         )
+        d.show()
+    }
+
+    /** The last lines, pick the wrong one, and it goes back to us with the English it came from. */
+    private fun report() {
+        val game = Prefs(h.act).game
+        val recent = Story.lines(h.act).takeLast(10).reversed()
+        if (recent.isEmpty()) {
+            android.widget.Toast.makeText(h.act, T("Nothing read yet: start translating and the lines gather here."), android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val list = k.column()
+        val d = k.dialog(
+            k.card(
+                18,
+                k.text(T("Which line reads wrong?"), k.base + 2f, k.text, k.heavy),
+                android.widget.ScrollView(h.act).apply {
+                    addView(list)
+                    layoutParams = LinearLayout.LayoutParams(-1, k.dp(280)).apply { topMargin = k.dp(10) }
+                },
+            ),
+        )
+        for (line in recent) {
+            list.addView(
+                k.column(
+                    k.text(line.ar, k.base, k.text, k.bold),
+                    k.text(line.en, k.base - 2f, k.muted).apply { maxLines = 2 },
+                ).apply {
+                    setPadding(k.dp(10), k.dp(8), k.dp(10), k.dp(8))
+                    background = k.round(k.panel2, 14)
+                    isClickable = true
+                    setOnClickListener {
+                        d.dismiss()
+                        share(Story.report(game, line))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(8) }
+                },
+            )
+        }
+        d.show()
+    }
+
+    private fun share(text: String) {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, text)
+        }
+        h.act.startActivity(android.content.Intent.createChooser(send, T("Send with")))
+    }
+
+    /**
+     * The translation pills' look: the border on or off (off by default: a clean borderless dark
+     * pill), and its colour, which can be changed at any time, even while translating. The sample
+     * above the colours shows the choice as the pills over the picture draw it.
+     */
+    private fun pillBorderCard(): View {
+        val prefs = Prefs(h.act)
+        val sample = k.text(T("The game's line"), k.base - 1f, Color.WHITE, k.bold).apply {
+            setPadding(k.dp(14), k.dp(6), k.dp(14), k.dp(6))
+        }
         val chips = ArrayList<Pair<View, Int>>()
+        val fills = ArrayList<Pair<View, String>>()
+        fun paint() {
+            val clear = prefs.pillFill == Prefs.PILL_CLEAR
+            sample.background = if (clear) null else k.round(PillBorder.fill(prefs.pillOpacity), 999, prefs.pillBorder.takeIf { it != 0 }, 1.5)
+            sample.setShadowLayer(if (clear) k.dp(3).toFloat() else 0f, 0f, 0f, Color.BLACK)
+            for ((chip, color) in chips) {
+                val on = prefs.pillBorderColor == color
+                chip.background = k.round(k.panel2, 999, if (on) k.accentUi else k.line, if (on) 2 else 1)
+            }
+            for ((chip, fill) in fills) {
+                val on = prefs.pillFill == fill
+                chip.background = k.round(k.panel2, 999, if (on) k.accentUi else k.line, if (on) 2 else 1)
+            }
+        }
+        val toggle = k.switch("", prefs.pillBorderEnabled, small = true) { on ->
+            prefs.pillBorderEnabled = on
+            paint()
+            applyPillBorder()
+        }.apply { contentDescription = T("Pill border") }
         val strip = LinearLayout(h.act).apply {
             orientation = LinearLayout.HORIZONTAL
-            for ((label, color) in options) {
-                val selected = prefs.pillBorderColor == color
+            for (color in PillBorder.COLORS) {
+                val name = when (color) {
+                    PillBorder.NEON_BLUE -> "Neon Blue"
+                    PillBorder.GREEN -> "Green"
+                    PillBorder.WHITE -> "White"
+                    else -> "Yellow"
+                }
                 val swatch = View(h.act).apply {
-                    background = k.round(color, 999, k.line)
+                    background = k.round(color, 999)
                     layoutParams = LinearLayout.LayoutParams(k.dp(12), k.dp(12))
                 }
-                val chip = k.row(swatch, k.text(label, k.base - 2f, k.text, k.bold), gap = 7).apply {
+                val chip = k.row(swatch, k.text(T(name), k.base - 2f, k.text, k.bold), gap = 7).apply {
                     minimumHeight = k.dp(38)
                     setPadding(k.dp(12), k.dp(7), k.dp(12), k.dp(7))
-                    background = k.round(k.panel2, 999, if (selected) k.accentUi else k.line, if (selected) 2 else 1)
-                    contentDescription = label
+                    contentDescription = T("{name} pill border", "name" to T(name))
                     isClickable = true
                 }
                 chips.add(chip to color)
                 chip.setOnClickListener {
+                    // (picking a colour shows it: the border comes on with it)
                     prefs.pillBorderColor = color
-                    preview.pillBorderColor = color
-                    full?.pillBorderColor = color
-                    for ((option, optionColor) in chips) {
-                        val on = optionColor == color
-                        option.background = k.round(k.panel2, 999, if (on) k.accentUi else k.line, if (on) 2 else 1)
-                    }
+                    prefs.pillBorderEnabled = true
+                    toggle.set(true)
+                    paint()
+                    applyPillBorder()
                 }
                 addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = k.dp(8) })
             }
         }
+        val fillStrip = LinearLayout(h.act).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((fill, name) in listOf(
+            Prefs.PILL_DARK to "Dark",
+            Prefs.PILL_CLEAR to "Clear",
+            Prefs.PILL_AUTO to "Auto",
+        )) {
+            val swatch = View(h.act).apply {
+                background = if (fill == Prefs.PILL_CLEAR) k.round(k.panel, 999, k.muted, 1) else k.round(PillBorder.BACKGROUND, 999)
+                layoutParams = LinearLayout.LayoutParams(k.dp(12), k.dp(12))
+            }
+            val chip = k.row(swatch, k.text(T(name), k.base - 2f, k.text, k.bold), gap = 7).apply {
+                minimumHeight = k.dp(38)
+                setPadding(k.dp(12), k.dp(7), k.dp(12), k.dp(7))
+                isClickable = true
+            }
+            fills.add(chip to fill)
+            chip.setOnClickListener {
+                prefs.pillFill = fill
+                paint()
+                applyPillBorder()
+            }
+            fillStrip.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = k.dp(8) })
+        }
+        paint()
         return k.column(
-            k.text(T("Pill Border Color (إطار البطاقات)"), k.base, k.text, k.bold),
+            k.row(
+                k.iconChip(R.drawable.ic_show, k.accentUi, 36, 18),
+                k.grow(k.text(T("Pill border"), k.base + 1f, k.text, k.heavy)),
+                toggle,
+                gap = 10,
+            ),
+            k.text(T("Off: a clean borderless dark pill. Pick a colour to show it."), k.base - 1.5f, k.muted)
+                .apply { setPadding(0, k.dp(6), 0, k.dp(10)) },
+            sample,
             android.widget.HorizontalScrollView(h.act).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(strip)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
+            },
+            k.text(T("Pill fill: dark, clear, or Auto (spoken lines dark, menus clear)."), k.base - 1.5f, k.muted)
+                .apply { setPadding(0, k.dp(10), 0, k.dp(6)) },
+            fillStrip,
+            k.text(T("Pill opacity"), k.base - 1.5f, k.muted).apply { setPadding(0, k.dp(10), 0, 0) },
+            k.slider(10f, 100f, 5f, prefs.pillOpacity.toFloat(), { "${it.roundToInt()}%" }) { v ->
+                prefs.pillOpacity = v.roundToInt()
+                paint()
+                applyPillBorder()
             },
         ).apply {
-            background = k.round(k.panel, 16, k.line)
-            setPadding(k.dp(12), k.dp(10), k.dp(12), k.dp(10))
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
         }
     }
+
+    /** The pills' border as the user chose it now (see-through while it's off). */
+    private fun applyPillBorder() {
+        val prefs = Prefs(h.act)
+        val border = prefs.pillBorder
+        preview.pillBorderColor = border
+        preview.pillFill = prefs.pillFill
+        preview.pillOpacity = prefs.pillOpacity
+        full?.pillBorderColor = border
+        full?.pillFill = prefs.pillFill
+        full?.pillOpacity = prefs.pillOpacity
+    }
+
+    /**
+     * A card with a switch and the line that says what the switch does: the translation bubbles
+     * themselves, and what they carry.
+     */
+    private fun settingsSwitchCard(
+        icon: Int,
+        title: String,
+        on: Boolean,
+        hint: (Boolean) -> String,
+        changed: (Boolean) -> Unit,
+    ): View {
+        val text = k.text(hint(on), k.base - 1.5f, k.muted)
+        lateinit var toggle: SwitchRow
+        toggle = k.switch("", on, small = true) { now ->
+            text.text = hint(now)
+            changed(now)
+        }.apply { contentDescription = title }
+        return k.column(
+            k.row(
+                k.iconChip(icon, k.accentUi, 36, 18),
+                k.grow(k.text(title, k.base + 1f, k.text, k.heavy)),
+                toggle,
+                gap = 10,
+            ),
+            text.apply { setPadding(0, k.dp(6), 0, 0) },
+        ).apply {
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+            isClickable = true
+            setOnClickListener { toggle.performClick() }
+        }
+    }
+
+    /** A card whose switch is off stays readable, not usable: what it sets needs the bubbles. */
+    private fun setCardEnabled(card: View, on: Boolean) {
+        card.alpha = if (on) 1f else 0.45f
+        fun walk(v: View) {
+            v.isEnabled = on
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(card)
+    }
+
+    private fun bubblesHint(on: Boolean): String = T(
+        if (on) "The translated lines are drawn over the picture, each in its own dark pill."
+        else "Nothing is drawn over the picture, and it isn't read for the pills: the game stays as it is.",
+    )
+
+    private fun dialogueHint(on: Boolean): String = T(
+        if (on) "Only the game's spoken lines, near the bottom: HUD, menus and objectives stay as they are."
+        else "Every line on the picture: HUD, menus and objectives too.",
+    )
 
     /** Send only the neon frame's rectangle to the OCR/translation core. */
     private fun syncReadingFrame(x: Float, y: Float, w: Float, height: Float) {
@@ -426,10 +772,10 @@ class PlayPanel(h: Host) : Panel(h) {
         refreshFrameToggle()
         syncReadingFrame(framePrefs.readingFrameX, framePrefs.readingFrameY, framePrefs.readingFrameW, framePrefs.readingFrameH)
         langs = App.core.languages()
-        val overlaysOnPhone = cfg.bool("device_overlays", true)
+        val overlaysOnPhone = bubblesOn()
         preview.drawText = false
         preview.drawTranslationLabels = overlaysOnPhone
-        if (!cameraOverlayActive) preview.pillBorderColor = Prefs(h.act).pillBorderColor
+        applyPillBorder()
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
         val camera = Prefs(h.act).console == "camera"
         // (stopped: the picture goes — the stream's video surface kept its last frame on screen, frozen; hidden, its
@@ -439,9 +785,7 @@ class PlayPanel(h: Host) : Panel(h) {
             video.visibility = if (running && !camera) View.VISIBLE else View.INVISIBLE
             if (!running) {
                 preview.picture = null
-                preview.translationLabels = emptyList()
-                full?.translationLabels = emptyList()
-                overlayBlocks = emptyList()
+                ar.clear()
                 stageMessage()
             }
         }
@@ -519,6 +863,11 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     fun picture(b: Bitmap) {
+        if (Prefs(h.act).demoMode) {
+            // (a real picture takes the demo's place)
+            Prefs(h.act).demoMode = false
+            preview.removeCallbacks(demoBeat)
+        }
         recognizeOverlay(b)
         // (full screen: only it, the Play tab's preview is hidden behind it)
         full?.let {
@@ -539,113 +888,62 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     fun cameraMode(active: Boolean) {
-        cameraOverlayActive = active && Prefs(h.act).preview && cfg.bool("device_overlays", true)
+        cameraOverlayActive = active && Prefs(h.act).preview && bubblesOn()
         cameraPreview.visibility = if (active) View.VISIBLE else View.GONE
         preview.transparent = active
         preview.overVideo = !active
         if (cameraOverlayActive) {
-            preview.pillBorderColor = Color.rgb(118, 255, 3)
-            preview.translationFillCenter = true
             preview.bringToFront()
-            refreshTranslationLabels()
+            applyArLabels()
         } else {
-            preview.pillBorderColor = Prefs(h.act).pillBorderColor
-            preview.translationFillCenter = false
-            preview.translationLabels = emptyList()
-            preview.drawTranslationLabels = false
-            full?.translationFillCenter = false
-            full?.pillBorderColor = Prefs(h.act).pillBorderColor
-            full?.translationLabels = emptyList()
-            full?.drawTranslationLabels = false
-            cameraOverlayLabels = emptyList()
-            cameraOverlayBlocks = emptyList()
-            cameraOverlayWidth = 0
-            cameraOverlayHeight = 0
-            cameraTranslations.evictAll()
-            cameraTranslationsInFlight.clear()
+            ar.clear()
         }
         stageMessage()
     }
 
-    fun wantsCameraOverlayOcr(): Boolean = cameraOverlayActive
+    /** The camera reads its own frames for the AR pills (no picture copy goes through the reader). */
+    fun wantsArOverlay(): Boolean = cameraOverlayActive
 
-    /** Full-frame camera OCR results and their upright-image dimensions, delivered on Main. */
-    fun cameraTextBlocks(blocks: List<RecognizedTextBlock>, imageWidth: Int, imageHeight: Int) {
-        if (!cameraOverlayActive || imageWidth <= 0 || imageHeight <= 0) return
-        cameraOverlayWidth = imageWidth
-        cameraOverlayHeight = imageHeight
-        cameraOverlayAspectRatio = imageWidth.toFloat() / imageHeight
-        cameraOverlayBlocks = blocks
-        blocks.forEach { block ->
-            val text = block.text.trim()
-            if (text.isEmpty()) return@forEach
-            val key = "${cfg.str("target_lang", "ar")}\u0000$text"
-            val translated = cameraTranslations.get(key)
-            if (translated.isNullOrBlank() && cameraTranslationsInFlight.add(key)) {
-                val target = cfg.str("target_lang", "ar")
-                val apiKey = cfg.str("deepl_key").trim()
-                try {
-                    cameraTranslationExecutor.execute {
-                        try {
-                            val result = LiveCameraTranslator.translate(text, target, apiKey)
-                            h.ui {
-                                cameraTranslationsInFlight.remove(key)
-                                cameraTranslations.put(key, result)
-                                if (cameraOverlayActive) {
-                                    rebuildCameraOverlayLabels()
-                                    applyCameraOverlayLabels()
-                                }
-                            }
-                        } catch (e: Exception) {
-                            cameraTranslationsInFlight.remove(key)
-                            android.util.Log.w("PlayPanel", "camera overlay translation failed", e)
-                        }
-                    }
-                } catch (e: java.util.concurrent.RejectedExecutionException) {
-                    cameraTranslationsInFlight.remove(key)
-                    android.util.Log.w("PlayPanel", "camera overlay translation executor is closed", e)
-                }
-            }
-        }
-        rebuildCameraOverlayLabels()
-        applyCameraOverlayLabels()
+    /** the player's live-translations switch: off, no picture is read and nothing is drawn */
+    fun liveTranslations(): Boolean = cfg.bool("live_translations", true)
+
+    /** A picture's OCR blocks and their dimensions, from the camera or a stream: the same pills for both. */
+    fun arTextBlocks(blocks: List<RecognizedTextBlock>, imageWidth: Int, imageHeight: Int) {
+        if (imageWidth <= 0 || imageHeight <= 0) return
+        ar.read(blocks, imageWidth, imageHeight)
     }
 
-    private fun rebuildCameraOverlayLabels() {
-        val imageWidth = cameraOverlayWidth
-        val imageHeight = cameraOverlayHeight
-        if (imageWidth <= 0 || imageHeight <= 0) {
-            cameraOverlayLabels = emptyList()
-            return
-        }
-        cameraOverlayLabels = cameraOverlayBlocks.mapNotNull { block ->
-            val text = block.text.trim()
-            val translated = cameraTranslations.get("${cfg.str("target_lang", "ar")}\u0000$text")
-                ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-            PreviewView.TranslationLabel(
-                translated,
-                (block.left.toFloat() / imageWidth).coerceIn(0f, 1f),
-                (block.top.toFloat() / imageHeight).coerceIn(0f, 1f),
-                (block.right.toFloat() / imageWidth).coerceIn(0f, 1f),
-                (block.bottom.toFloat() / imageHeight).coerceIn(0f, 1f),
-            )
-        }
+    /** The pills of the blocks translated so far (main thread, from [ar]). */
+    private fun arShown(labels: List<PreviewView.TranslationLabel>, aspect: Float) {
+        arLabels = labels
+        arAspect = aspect
+        applyArLabels()
     }
 
-    private fun applyCameraOverlayLabels() {
-        if (!cameraOverlayActive) return
-        preview.translationAspectRatio = cameraOverlayAspectRatio
-        preview.translationFillCenter = true
-        preview.pillBorderColor = Color.rgb(118, 255, 3)
-        preview.translationLabels = cameraOverlayLabels
-        preview.drawTranslationLabels = cfg.bool("device_overlays", true)
+    /** The translation bubbles are wanted now: their own switch, and the overlays' one. */
+    private fun bubblesOn(): Boolean = Prefs(h.act).bubbles && cfg.bool("device_overlays", true)
+
+    /** Draw the AR pills over the picture: the camera's and every stream's, the same way. */
+    private fun applyArLabels() {
+        val on = bubblesOn()
+        preview.translationAspectRatio = arAspect
+        preview.translationFillCenter = cameraOverlayActive
+        preview.translationStretch = !cameraOverlayActive
+        preview.translationLabels = arLabels
+        preview.drawTranslationLabels = on
+        preview.pillBorderColor = Prefs(h.act).pillBorder
+        preview.pillFill = Prefs(h.act).pillFill
+        preview.pillOpacity = Prefs(h.act).pillOpacity
         preview.visibility = View.VISIBLE
         preview.invalidate()
-        full?.translationAspectRatio = cameraOverlayAspectRatio
-        full?.translationFillCenter = true
-        full?.pillBorderColor = Color.rgb(118, 255, 3)
-        full?.translationLabels = cameraOverlayLabels
-        full?.drawTranslationLabels = cfg.bool("device_overlays", true)
+        full?.translationAspectRatio = arAspect
+        full?.translationFillCenter = cameraOverlayActive
+        full?.translationStretch = !cameraOverlayActive
+        full?.translationLabels = arLabels
+        full?.drawTranslationLabels = on
+        full?.pillBorderColor = Prefs(h.act).pillBorder
+        full?.pillFill = Prefs(h.act).pillFill
+        full?.pillOpacity = Prefs(h.act).pillOpacity
         full?.invalidate()
     }
 
@@ -771,7 +1069,6 @@ class PlayPanel(h: Host) : Panel(h) {
         // what each area shows now, drawn on the preview (gone when the game's text goes)
         preview.shown = App.core.onScreen()
         full?.shown = preview.shown
-        refreshTranslationLabels(useCacheFallback = false)
         log.removeAllViews()
         if (ls.isEmpty()) {
             lineViews.clear()
@@ -844,16 +1141,17 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     override fun close() {
+        preview.removeCallbacks(demoBeat)
         fullDialog?.dismiss()
         App.reader?.overlayPreview = null
         overlayOcrGeneration++
         pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
         overlayOcr.shutdownNow()
-        cameraTranslationExecutor.shutdownNow()
+        ar.close()
     }
 
     private fun recognizeOverlay(bitmap: Bitmap, recycleBitmap: Boolean = false) {
-        if (!cfg.bool("device_overlays", true) || App.core.lines(40).none { it.translated.isNotBlank() }) {
+        if (!bubblesOn()) {
             overlayOcrGeneration++
             pendingOverlayOcr.getAndSet(null)?.let(::releaseOverlayOcrFrame)
             releaseOverlayOcrFrame(OverlayOcrFrame(bitmap, recycleBitmap, 0L))
@@ -896,6 +1194,7 @@ class PlayPanel(h: Host) : Panel(h) {
         val source = frame.bitmap
         var scaled: Bitmap? = null
         try {
+            if (!liveTranslations()) return
             val width = minOf(source.width, OVERLAY_OCR_MAX_WIDTH)
             val height = if (width == source.width) source.height else maxOf(1L, source.height.toLong() * width / source.width).toInt()
             val image = if (width == source.width) source else {
@@ -906,10 +1205,7 @@ class PlayPanel(h: Host) : Panel(h) {
             val blocks = App.recognizer.recognizeBlocks(bytes, width, height)
             h.ui {
                 if (frame.generation != overlayOcrGeneration) return@ui
-                overlayBlocks = blocks
-                overlayImageWidth = width
-                overlayImageHeight = height
-                refreshTranslationLabels()
+                arTextBlocks(blocks, width, height)
             }
         } catch (e: Exception) {
             android.util.Log.w("PlayPanel", "preview overlay OCR failed", e)
@@ -923,103 +1219,8 @@ class PlayPanel(h: Host) : Panel(h) {
         if (frame.recycle && !frame.bitmap.isRecycled) frame.bitmap.recycle()
     }
 
-    private fun refreshTranslationLabels(useCacheFallback: Boolean = true) {
-        if (cameraOverlayActive) {
-            applyCameraOverlayLabels()
-            return
-        }
-        val enabled = cfg.bool("device_overlays", true)
-        if (!enabled) {
-            preview.translationLabels = emptyList()
-            full?.translationLabels = emptyList()
-            preview.drawTranslationLabels = false
-            full?.drawTranslationLabels = false
-            return
-        }
-        val imageWidth = overlayImageWidth
-        val imageHeight = overlayImageHeight
-        val aspect = if (imageWidth > 0 && imageHeight > 0) imageWidth.toFloat() / imageHeight else 0f
-        preview.translationAspectRatio = aspect
-        full?.translationAspectRatio = aspect
-        val labels = if (imageWidth <= 0 || imageHeight <= 0) emptyList() else {
-            val active = App.core.lines(40)
-                .groupBy { it.areaId }
-                .values
-                .mapNotNull { it.maxByOrNull(Line::id) }
-                .filter { it.original.isNotBlank() && it.translated.isNotBlank() }
-            val activeKeys = HashSet<String>()
-            active.flatMap { line ->
-                val source = tokens(line.original)
-                if (source.isEmpty()) return@flatMap emptyList()
-                val key = "${cfg.str("target_lang", "ar")}:${source.joinToString(" ")}"
-                activeKeys.add(key)
-                val hits = ArrayList<PreviewView.TranslationLabel>()
-                for (bounds in matchedBounds(source, overlayBlocks, imageWidth, imageHeight)) {
-                    val cached = CachedOverlayLabel(line.translated, bounds.left, bounds.top, bounds.right, bounds.bottom)
-                    overlayLabelCache.put(key, cached)
-                    hits.add(PreviewView.TranslationLabel(line.translated, bounds.left, bounds.top, bounds.right, bounds.bottom))
-                }
-                if (hits.isNotEmpty()) hits
-                else if (useCacheFallback) {
-                    overlayLabelCache.get(key)?.let { cached ->
-                        val refreshed = cached.copy(text = line.translated)
-                        overlayLabelCache.put(key, refreshed)
-                        listOf(PreviewView.TranslationLabel(refreshed.text, refreshed.left, refreshed.top, refreshed.right, refreshed.bottom))
-                    } ?: emptyList()
-                } else emptyList()
-            }.toMutableList().apply {
-                if (!useCacheFallback) {
-                    val languagePrefix = "${cfg.str("target_lang", "ar")}:"
-                    for ((key, cached) in overlayLabelCache.snapshot()) {
-                        if (!key.startsWith(languagePrefix) || key in activeKeys) continue
-                        val source = tokens(key.removePrefix(languagePrefix))
-                        for (bounds in matchedBounds(source, overlayBlocks, imageWidth, imageHeight)) {
-                            val refreshed = cached.copy(left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom)
-                            overlayLabelCache.put(key, refreshed)
-                            add(PreviewView.TranslationLabel(refreshed.text, bounds.left, bounds.top, bounds.right, bounds.bottom))
-                        }
-                    }
-                }
-            }
-        }
-        preview.translationLabels = labels
-        full?.translationLabels = labels
-        preview.drawTranslationLabels = true
-        full?.drawTranslationLabels = true
-    }
-
-    private fun tokens(text: String): List<String> =
-        Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase()).map { it.value }.toList()
-
-    private fun matchedBounds(
-        source: List<String>,
-        blocks: List<RecognizedTextBlock>,
-        imageWidth: Int,
-        imageHeight: Int,
-    ): List<RectF> {
-        if (source.isEmpty() || imageWidth <= 0 || imageHeight <= 0) return emptyList()
-        return blocks.mapNotNull { block ->
-            val blockTokens = tokens(block.text)
-            val found = blockTokens.size >= source.size &&
-                (0..blockTokens.size - source.size).any { start ->
-                    source.indices.all { blockTokens[start + it] == source[it] }
-                }
-            if (!found) return@mapNotNull null
-            val left = block.left.coerceIn(0, imageWidth)
-            val top = block.top.coerceIn(0, imageHeight)
-            val right = block.right.coerceIn(0, imageWidth)
-            val bottom = block.bottom.coerceIn(0, imageHeight)
-            if (right <= left || bottom <= top) return@mapNotNull null
-            RectF(
-                left.toFloat() / imageWidth,
-                top.toFloat() / imageHeight,
-                right.toFloat() / imageWidth,
-                bottom.toFloat() / imageHeight,
-            )
-        }
-    }
-
     private companion object {
+        const val DEMO_BEAT_MS = 4000L
         const val OVERLAY_OCR_INTERVAL_MS = 650L
         const val OVERLAY_OCR_MAX_WIDTH = 960
     }
@@ -1118,11 +1319,14 @@ class PlayPanel(h: Host) : Panel(h) {
             shown = preview.shown
             rtl = preview.rtl
             drawText = false
-            translationLabels = preview.translationLabels
+            translationLabels = arLabels
             drawTranslationLabels = preview.drawTranslationLabels
-            translationAspectRatio = preview.translationAspectRatio
+            translationAspectRatio = arAspect
             translationFillCenter = cameraOverlayActive
-            pillBorderColor = if (cameraOverlayActive) Color.rgb(118, 255, 3) else preview.pillBorderColor
+            translationStretch = !cameraOverlayActive
+            pillBorderColor = Prefs(h.act).pillBorder
+            pillFill = Prefs(h.act).pillFill
+            pillOpacity = Prefs(h.act).pillOpacity
             overVideo = true
             transparent = cameraFullscreen
         }
@@ -1261,6 +1465,8 @@ class PlayPanel(h: Host) : Panel(h) {
         full = big
         fullDialog = d
         fullByTurning = byTurning
+        // (the pills read so far go over the full screen's picture too)
+        applyArLabels()
         d.setOnDismissListener {
             full = null
             fullControls = null
