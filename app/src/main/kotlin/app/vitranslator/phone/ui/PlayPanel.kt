@@ -101,6 +101,7 @@ class PlayPanel(h: Host) : Panel(h) {
         language = { cfg.str("target_lang", "ar") },
         deeplKey = { cfg.str("deepl_key").trim() },
         dialogueOnly = { Prefs(h.act).dialogueOnly },
+        live = { liveTranslations() },
         shown = { labels, aspect -> arShown(labels, aspect) },
         onTranslated = { en, ar -> Story.add(h.act, en, ar) },
     )
@@ -252,6 +253,7 @@ class PlayPanel(h: Host) : Panel(h) {
         }
         val live = toggleCard(R.drawable.ic_translator, T("Live translations"), cfg.bool("live_translations", true)) {
             cfg.put("live_translations", it)
+            if (!it) ar.clear()
             refresh()
         }
         val frame = toggleCard(R.drawable.ic_areas, T("Reading frame"), Prefs(h.act).readingFrameEnabled) {
@@ -902,6 +904,9 @@ class PlayPanel(h: Host) : Panel(h) {
     /** The camera reads its own frames for the AR pills (no picture copy goes through the reader). */
     fun wantsArOverlay(): Boolean = cameraOverlayActive
 
+    /** the player's live-translations switch: off, no picture is read and nothing is drawn */
+    fun liveTranslations(): Boolean = cfg.bool("live_translations", true)
+
     /** A picture's OCR blocks and their dimensions, from the camera or a stream: the same pills for both. */
     fun arTextBlocks(blocks: List<RecognizedTextBlock>, imageWidth: Int, imageHeight: Int) {
         if (imageWidth <= 0 || imageHeight <= 0) return
@@ -1189,6 +1194,7 @@ class PlayPanel(h: Host) : Panel(h) {
         val source = frame.bitmap
         var scaled: Bitmap? = null
         try {
+            if (!liveTranslations()) return
             val width = minOf(source.width, OVERLAY_OCR_MAX_WIDTH)
             val height = if (width == source.width) source.height else maxOf(1L, source.height.toLong() * width / source.width).toInt()
             val image = if (width == source.width) source else {

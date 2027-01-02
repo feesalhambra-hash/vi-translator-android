@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity(), Live.Watcher, CoreListener, Host {
                             val now = android.os.SystemClock.elapsedRealtime()
                             val recognizer = App.recognizer as? MlKitRecognizer
                             if (current != null && current === play && recognizer != null &&
-                                Prefs(this).preview && current.wantsArOverlay() &&
+                                Prefs(this).preview && current.wantsArOverlay() && current.liveTranslations() &&
                                 now - lastCameraOverlayOcrAt >= CAMERA_OVERLAY_OCR_INTERVAL_MS
                             ) {
                                 lastCameraOverlayOcrAt = now

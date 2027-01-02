@@ -35,6 +35,8 @@ class ArOverlay(
     private val language: () -> String,
     private val deeplKey: () -> String,
     private val dialogueOnly: () -> Boolean,
+    /** the player's live-translations switch: off, the picture is read for nothing and the pills go */
+    private val live: () -> Boolean,
     private val shown: (List<PreviewView.TranslationLabel>, Float) -> Unit,
     private val onTranslated: (en: String, ar: String) -> Unit = { _, _ -> },
 ) {
@@ -58,6 +60,10 @@ class ArOverlay(
 
     /** The text blocks of the newest picture read (main thread). */
     fun read(blocks: List<RecognizedTextBlock>, width: Int, height: Int) {
+        if (!live()) {
+            if (this.blocks.isNotEmpty()) clear()
+            return
+        }
         // (the spoken lines are known either way: the auto fill draws them as a bar and the rest clear)
         val spoken = Dialogue.subtitles(blocks, width, height)
         val picked = if (dialogueOnly()) spoken else blocks
@@ -87,7 +93,7 @@ class ArOverlay(
     private fun key(text: String) = "${language()}\u0000$text"
 
     private fun request(text: String) {
-        if (text.isEmpty()) return
+        if (text.isEmpty() || !live()) return
         val key = key(text)
         if (cache.get(key) != null || !inFlight.add(key)) return
         val target = language()
