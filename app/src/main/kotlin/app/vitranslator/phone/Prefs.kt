@@ -24,6 +24,9 @@ object PillBorder {
 
     /** The border to draw: [color] while it's on, nothing (see-through) while it's off. */
     fun of(on: Boolean, color: Int): Int = if (on) color else 0
+
+    /** The pill's fill at [opacity] percent: the dark bubble, more see-through the lighter it is. */
+    fun fill(opacity: Int): Int = (opacity.coerceIn(0, 100) * 255 / 100 shl 24) or 0x000000
 }
 
 /** The user's choices, kept across runs. */
@@ -128,6 +131,11 @@ class Prefs(ctx: Context) {
     var pillFill: String
         get() = p.getString("pill_fill", PILL_DARK)?.takeIf { it in FILLS } ?: PILL_DARK
         set(v) = p.edit().putString("pill_fill", v).apply()
+
+    /** How solid the pill's fill is, in percent: 100 hides the line, and lower shows more of it. */
+    var pillOpacity: Int
+        get() = p.getInt("pill_opacity", 85).coerceIn(10, 100)
+        set(v) = p.edit().putInt("pill_opacity", v.coerceIn(10, 100)).apply()
 
     /** The border to draw on a translation pill now (nothing while the border is off). */
     val pillBorder: Int

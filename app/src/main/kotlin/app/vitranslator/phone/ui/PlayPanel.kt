@@ -20,11 +20,13 @@ import app.vitranslator.phone.core.Line
 import app.vitranslator.phone.ps.Ps5
 import app.vitranslator.phone.ps.VideoOut
 import app.vitranslator.phone.ps.chiaki.Chiaki
-import app.vitranslator.phone.read.RecognizedTextBlock
 import app.vitranslator.phone.read.Reader
+import app.vitranslator.phone.read.RecognizedTextBlock
+import app.vitranslator.phone.read.Story
 import app.vitranslator.phone.run.Live
 import app.vitranslator.phone.run.TranslateService
 import app.vitranslator.phone.xbox.XboxActivity
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -100,6 +102,7 @@ class PlayPanel(h: Host) : Panel(h) {
         deeplKey = { cfg.str("deepl_key").trim() },
         dialogueOnly = { Prefs(h.act).dialogueOnly },
         shown = { labels, aspect -> arShown(labels, aspect) },
+        onTranslated = { en, ar -> Story.add(h.act, en, ar) },
     )
     private var arLabels = emptyList<PreviewView.TranslationLabel>()
     private var arAspect = 0f
@@ -278,6 +281,7 @@ class PlayPanel(h: Host) : Panel(h) {
         for (card in listOf(bubbles, borderCard, dialogue)) {
             add(card.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
         }
+        add(storyCard().apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) } })
         setCardEnabled(borderCard, bubblePrefs.bubbles)
         setCardEnabled(dialogue, bubblePrefs.bubbles)
         add(outputs.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } })
@@ -326,6 +330,114 @@ class PlayPanel(h: Host) : Panel(h) {
     }
 
     /**
+     * The story so far: the lines that went by, to pick up where the player stopped, and the way back
+     * to us when a line reads wrong (the game, the English and the Arabic it got).
+     */
+    private fun storyCard(): View {
+        val last = k.text("", k.base - 1.5f, k.muted).apply { maxLines = 2 }
+        fun paint() {
+            val lines = Story.lines(h.act)
+            last.text = lines.lastOrNull()?.ar?.takeIf { it.isNotBlank() }
+                ?: T("Nothing read yet: start translating and the lines gather here.")
+        }
+        paint()
+        return k.column(
+            k.row(
+                k.iconChip(R.drawable.ic_pages, k.accentUi, 36, 18),
+                k.grow(k.text(T("Story"), k.base + 1f, k.text, k.heavy)),
+                k.link(T("Clear")) { Story.clear(h.act); paint() },
+                gap = 10,
+            ),
+            k.text(T("Where you stopped: the lines of this game, kept on the phone."), k.base - 1.5f, k.muted)
+                .apply { setPadding(0, k.dp(6), 0, k.dp(8)) },
+            last,
+            LinearLayout(h.act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(10) }
+                addView(k.button(T("Story recap")) { recap() }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(
+                    k.button(T("Report a translation")) { report() },
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = k.dp(10) },
+                )
+            },
+        ).apply {
+            background = k.round(k.panel, 22, k.line)
+            setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+        }
+    }
+
+    /** The lines so far, newest last, with the way to copy or send them. */
+    private fun recap() {
+        val lines = Story.lines(h.act)
+        val text = Story.recap(lines, System.currentTimeMillis())
+        val body = k.text(
+            text.ifEmpty { T("Nothing read yet: start translating and the lines gather here.") },
+            k.base - 1f,
+            k.text,
+        ).apply { setPadding(0, k.dp(10), 0, 0) }
+        val d = k.dialog(
+            k.card(
+                18,
+                k.text(T("Story recap"), k.base + 2f, k.text, k.heavy),
+                android.widget.ScrollView(h.act).apply {
+                    addView(body)
+                    layoutParams = LinearLayout.LayoutParams(-1, k.dp(260)).apply { topMargin = k.dp(8) }
+                },
+                k.button(T("Share")) { share(if (text.isEmpty()) body.text.toString() else text) }
+                    .apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(12) } },
+            ),
+        )
+        d.show()
+    }
+
+    /** The last lines, pick the wrong one, and it goes back to us with the English it came from. */
+    private fun report() {
+        val game = Prefs(h.act).game
+        val recent = Story.lines(h.act).takeLast(10).reversed()
+        if (recent.isEmpty()) {
+            android.widget.Toast.makeText(h.act, T("Nothing read yet: start translating and the lines gather here."), android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val list = k.column()
+        val d = k.dialog(
+            k.card(
+                18,
+                k.text(T("Which line reads wrong?"), k.base + 2f, k.text, k.heavy),
+                android.widget.ScrollView(h.act).apply {
+                    addView(list)
+                    layoutParams = LinearLayout.LayoutParams(-1, k.dp(280)).apply { topMargin = k.dp(10) }
+                },
+            ),
+        )
+        for (line in recent) {
+            list.addView(
+                k.column(
+                    k.text(line.ar, k.base, k.text, k.bold),
+                    k.text(line.en, k.base - 2f, k.muted).apply { maxLines = 2 },
+                ).apply {
+                    setPadding(k.dp(10), k.dp(8), k.dp(10), k.dp(8))
+                    background = k.round(k.panel2, 14)
+                    isClickable = true
+                    setOnClickListener {
+                        d.dismiss()
+                        share(Story.report(game, line))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = k.dp(8) }
+                },
+            )
+        }
+        d.show()
+    }
+
+    private fun share(text: String) {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, text)
+        }
+        h.act.startActivity(android.content.Intent.createChooser(send, T("Send with")))
+    }
+
+    /**
      * The translation pills' look: the border on or off (off by default: a clean borderless dark
      * pill), and its colour, which can be changed at any time, even while translating. The sample
      * above the colours shows the choice as the pills over the picture draw it.
@@ -339,7 +451,7 @@ class PlayPanel(h: Host) : Panel(h) {
         val fills = ArrayList<Pair<View, String>>()
         fun paint() {
             val clear = prefs.pillFill == Prefs.PILL_CLEAR
-            sample.background = if (clear) null else k.round(PillBorder.BACKGROUND, 999, prefs.pillBorder.takeIf { it != 0 }, 1.5)
+            sample.background = if (clear) null else k.round(PillBorder.fill(prefs.pillOpacity), 999, prefs.pillBorder.takeIf { it != 0 }, 1.5)
             sample.setShadowLayer(if (clear) k.dp(3).toFloat() else 0f, 0f, 0f, Color.BLACK)
             for ((chip, color) in chips) {
                 val on = prefs.pillBorderColor == color
@@ -428,6 +540,12 @@ class PlayPanel(h: Host) : Panel(h) {
             k.text(T("Pill fill: dark, clear, or Auto (spoken lines dark, menus clear)."), k.base - 1.5f, k.muted)
                 .apply { setPadding(0, k.dp(10), 0, k.dp(6)) },
             fillStrip,
+            k.text(T("Pill opacity"), k.base - 1.5f, k.muted).apply { setPadding(0, k.dp(10), 0, 0) },
+            k.slider(10f, 100f, 5f, prefs.pillOpacity.toFloat(), { "${it.roundToInt()}%" }) { v ->
+                prefs.pillOpacity = v.roundToInt()
+                paint()
+                applyPillBorder()
+            },
         ).apply {
             background = k.round(k.panel, 22, k.line)
             setPadding(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
@@ -440,8 +558,10 @@ class PlayPanel(h: Host) : Panel(h) {
         val border = prefs.pillBorder
         preview.pillBorderColor = border
         preview.pillFill = prefs.pillFill
+        preview.pillOpacity = prefs.pillOpacity
         full?.pillBorderColor = border
         full?.pillFill = prefs.pillFill
+        full?.pillOpacity = prefs.pillOpacity
     }
 
     /**
@@ -712,6 +832,7 @@ class PlayPanel(h: Host) : Panel(h) {
         preview.drawTranslationLabels = on
         preview.pillBorderColor = Prefs(h.act).pillBorder
         preview.pillFill = Prefs(h.act).pillFill
+        preview.pillOpacity = Prefs(h.act).pillOpacity
         preview.visibility = View.VISIBLE
         preview.invalidate()
         full?.translationAspectRatio = arAspect
@@ -721,6 +842,7 @@ class PlayPanel(h: Host) : Panel(h) {
         full?.drawTranslationLabels = on
         full?.pillBorderColor = Prefs(h.act).pillBorder
         full?.pillFill = Prefs(h.act).pillFill
+        full?.pillOpacity = Prefs(h.act).pillOpacity
         full?.invalidate()
     }
 
@@ -1100,6 +1222,7 @@ class PlayPanel(h: Host) : Panel(h) {
             translationStretch = !cameraOverlayActive
             pillBorderColor = Prefs(h.act).pillBorder
             pillFill = Prefs(h.act).pillFill
+            pillOpacity = Prefs(h.act).pillOpacity
             overVideo = true
             transparent = cameraFullscreen
         }

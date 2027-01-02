@@ -27,7 +27,8 @@ import kotlin.math.roundToInt
  *
  * [dialogueOnly] picks the game's spoken lines out of the picture and leaves its HUD and menus alone
  * (see [Dialogue]). [shown] gets the pills and the picture's aspect ratio, on the main thread,
- * whenever they change.
+ * whenever they change, and [onTranslated] gets each new line once it is translated, for the story
+ * the player can pick up later.
  */
 class ArOverlay(
     private val post: (() -> Unit) -> Unit,
@@ -35,6 +36,7 @@ class ArOverlay(
     private val deeplKey: () -> String,
     private val dialogueOnly: () -> Boolean,
     private val shown: (List<PreviewView.TranslationLabel>, Float) -> Unit,
+    private val onTranslated: (en: String, ar: String) -> Unit = { _, _ -> },
 ) {
     private val cache = LruCache<String, String>(CACHE_SIZE)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
@@ -97,6 +99,7 @@ class ArOverlay(
                     post {
                         inFlight.remove(key)
                         cache.put(key, translated)
+                        onTranslated(text, translated)
                         publish()
                     }
                 } catch (e: Exception) {

@@ -98,6 +98,13 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             invalidate()
         }
 
+    /** How solid the dark pill is, in percent. */
+    var pillOpacity = 85
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     /** Source image ratio, used to map labels through the preview's center crop or letterboxing. */
     var translationAspectRatio = 0f
         set(v) {
@@ -244,7 +251,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
         val maxVerticalPad = k.dp(4).toFloat()
         val corner = k.dp(7).toFloat()
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = PillBorder.BACKGROUND
+            color = PillBorder.fill(pillOpacity)
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pillBorderColor
