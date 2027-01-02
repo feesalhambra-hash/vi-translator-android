@@ -95,10 +95,7 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             field = v
             invalidate()
         }
-        set(v) {
-            field = v
-            invalidate()
-        }
+
     /** Source image ratio, used to map labels through the preview's center crop or letterboxing. */
     var translationAspectRatio = 0f
         set(v) {
