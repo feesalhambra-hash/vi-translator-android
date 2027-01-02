@@ -18,6 +18,7 @@ import app.vitranslator.phone.Prefs
 import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * The game picture (16:9), as the desktop's preview, with the latest translation of each area where
@@ -281,7 +282,10 @@ class PreviewView(private val k: Kit, private val cfg: Cfg) : View(k.ctx) {
             val verticalPad = minOf(maxVerticalPad, anchor.height() * 0.1f)
             val availableTextHeight = (anchor.height() - 2 * verticalPad).coerceAtLeast(1f)
             val maxTextWidth = (width - 2 * horizontalPad).coerceAtLeast(1f)
-            paint.textSize = anchor.height().coerceAtLeast(1f)
+            // the line's own height sets the size, in steps: the few pixels a box rises or falls
+            // between two reads must not resize the text, which reads as the pill breathing
+            val sizeStep = max(2f, height * 0.006f)
+            paint.textSize = ((anchor.height() / sizeStep).roundToInt() * sizeStep).coerceAtLeast(1f)
             fun makeLayout(textWidth: Int) =
                 StaticLayout.Builder.obtain(label.text, 0, label.text.length, paint, textWidth)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
